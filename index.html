@@ -2625,8 +2625,17 @@ const erOffen = new Set(); // aufgeklappte Rechnungslisten je Projekt
 
 // Text aus Mails (Absender, Betreff, Dateiname) sicher in HTML einsetzen
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-// PostgREST-Filter "gleich" für Texte mit Sonderzeichen (Kommas, Klammern …)
-const pgEq = v => 'eq.' + encodeURIComponent('"' + String(v).replace(/\\/g,'\\\\').replace(/"/g,'\\"') + '"');
+// PostgREST-Filter "gleich" für Texte: Wert unverändert, nur URL-kodiert. KEINE Anführungszeichen –
+// bei eq. vergleicht PostgREST sie wörtlich mit, dann passt keine Zeile (Fehler bis 22.11.: Zuordnungen nie gespeichert)
+const pgEq = v => 'eq.' + encodeURIComponent(String(v));
+// PATCH, der mindestens eine Zeile treffen muss – sonst Fehler statt stillem „ok“
+async function sbPatchPflicht(pfad, felder){
+  const res=await fetch(`${SB_URL}/rest/v1/${pfad}`,{method:'PATCH', headers:{...sbHeaders, Prefer:'return=representation'}, body:JSON.stringify(felder)});
+  if(!res.ok) throw new Error(pfad.split('?')[0]+' '+res.status);
+  const zeilen=await res.json();
+  if(!Array.isArray(zeilen)||!zeilen.length) throw new Error(pfad.split('?')[0]+': keine Zeile getroffen');
+  return zeilen;
+}
 
 // ── Projektsuche (Andy 02.11.): Suchfeld über langen Projekt-Auswahllisten. Durchsucht nur die Einträge der zugehörigen
 // Auswahl (deren Regeln bleiben, z. B. nur laufende/abgeschlossene Projekte); die Auswahl selbst bleibt maßgeblich.
@@ -2977,10 +2986,7 @@ async function saveRechOrdner(i, aktion){
   }
   const jetzt=new Date().toISOString();
   try{
-    const r1=await fetch(`${SB_URL}/rest/v1/rechnungsordner_mapping?ordner_name=${pgEq(o.ordner_name)}`,{
-      method:'PATCH', headers:sbHeaders, body:JSON.stringify({projekt_id:projektId, quelle:'manuell', aktualisiert_am:jetzt})
-    });
-    if(!r1.ok) throw new Error('mapping '+r1.status);
+    await sbPatchPflicht(`rechnungsordner_mapping?ordner_name=${pgEq(o.ordner_name)}`, {projekt_id:projektId, quelle:'manuell', aktualisiert_am:jetzt});
     // bereits übernommene Rechnungen des Ordners sofort mitziehen (bzw. bei „ignorieren“ ausblenden)
     const r2=await fetch(`${SB_URL}/rest/v1/eingangsrechnungen?ordner_name=${pgEq(o.ordner_name)}`,{
       method:'PATCH', headers:sbHeaders, body:JSON.stringify({projekt_id:projektId, aktualisiert_am:jetzt})
@@ -3186,10 +3192,7 @@ async function saveAusgangsGruppe(i, aktion){
     if(!projektId){ toast('Bitte zuerst ein Projekt wählen','var(--orange)'); return; }
   }
   try{
-    const res=await fetch(`${SB_URL}/rest/v1/ausgangs_gruppen?gruppe=${pgEq(g.gruppe)}`,{
-      method:'PATCH', headers:sbHeaders, body:JSON.stringify({projekt_id:projektId, quelle:'manuell', aktualisiert_am:new Date().toISOString()})
-    });
-    if(!res.ok) throw new Error('gruppe '+res.status);
+    await sbPatchPflicht(`ausgangs_gruppen?gruppe=${pgEq(g.gruppe)}`, {projekt_id:projektId, quelle:'manuell', aktualisiert_am:new Date().toISOString()});
     g.projekt_id=projektId; g.quelle='manuell';
     renderControlling();
     toast(aktion==='zuordnen'?'✅ Zugeordnet – Kundenrechnungen folgen beim nächsten Abgleich':'Wird ignoriert');
