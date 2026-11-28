@@ -5069,6 +5069,17 @@ function renderWeek(){
 // ── AUSWERTUNG ──
 let repAllMonths = false;
 let repProjFilter = 'alle';
+let repProjSuche = '';   // Suchtext „Nach Projekt“ (bleibt beim Monatswechsel erhalten)
+
+// Projektkarten in der Auswertung nach Name/Kunde/Ort filtern, ohne neu zu zeichnen (Eingabefeld behält den Fokus)
+function filterRepProj(){
+  const worte=psuNorm(repProjSuche).split(/\s+/).filter(Boolean);
+  let sichtbar=0;
+  const karten=document.querySelectorAll('#rep-proj-grid .rep-proj-card');
+  karten.forEach(k=>{ const ok=worte.every(w=>k.dataset.such.includes(w)); k.style.display=ok?'':'none'; if(ok) sichtbar++; });
+  const leer=document.getElementById('rep-proj-leer');
+  if(leer) leer.style.display=(karten.length&&!sichtbar)?'':'none';
+}
 
 function setRepProjFilter(filter){
   repProjFilter = filter;
@@ -5556,6 +5567,8 @@ function renderReport(){
   const sortedProj=filteredProj.sort((a,b)=>b[1].total-a[1].total);
 
   document.getElementById('rep-proj-grid').innerHTML = `
+    <input class="fi" id="rep-proj-suche" type="search" placeholder="🔍 Projekt, Kunde oder Ort suchen …" autocomplete="off"
+      value="${esc(repProjSuche)}" oninput="repProjSuche=this.value;filterRepProj()" style="margin-bottom:10px">
     <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:14px">
       <button class="fpill ${repProjFilter==='alle'?'active':''}" onclick="setRepProjFilter('alle')">Alle</button>
       <button class="fpill ${repProjFilter==='laufend'?'active':''}" onclick="setRepProjFilter('laufend')">🔵 Laufend</button>
@@ -5570,7 +5583,7 @@ function renderReport(){
         const w=workers.find(x=>String(x.id)===String(wid)); return a+h*(w?.lohn||0);
       },0);
       const sortedW=Object.entries(data.workers).sort((a,b)=>b[1]-a[1]);
-      return`<div class="rep-card" onclick="openProjAuswertung('${pid}')" style="cursor:pointer;transition:border-color .15s" onmouseover="this.style.borderColor='var(--accent)'" onmouseout="this.style.borderColor='var(--border)'">
+      return`<div class="rep-card rep-proj-card" data-such="${esc(psuNorm([p?.name,p?.kunde,p?.ort].filter(Boolean).join(' ')))}" onclick="openProjAuswertung('${pid}')" style="cursor:pointer;transition:border-color .15s" onmouseover="this.style.borderColor='var(--accent)'" onmouseout="this.style.borderColor='var(--border)'">
         <div class="rep-ch" style="border-bottom:1px solid var(--border)">
           <span style="font-size:20px">${sc.ico}</span>
           <div style="flex:1;min-width:0">
@@ -5608,8 +5621,10 @@ function renderReport(){
         </div>
       </div>`;
     }).join('')}
-    </div>` : '<div class="empty"><div class="empty-ico">🏗</div><div class="empty-ttl">Keine Stunden in diesem Zeitraum</div></div>'}
+    </div>
+    <div id="rep-proj-leer" class="empty" style="display:none"><div class="empty-ico">🔍</div><div class="empty-ttl">Kein Projekt passt zur Suche</div></div>` : '<div class="empty"><div class="empty-ico">🏗</div><div class="empty-ttl">Keine Stunden in diesem Zeitraum</div></div>'}
   `;
+  filterRepProj();
 
   // ── TAB 3: GESAMT ──
   const byP2={};
