@@ -2327,7 +2327,12 @@ function renderControlling(){
     const auf=auftragsInfo(p);
     const auftragsNetto=auf.netto||0;
     const deckung=auftragsNetto&&rechBezP?Math.round(rechBezP/auftragsNetto*100):0;
-    const deckungsBeitrag=auftragsNetto?(auftragsNetto-matNetto-lohnP-erNetto):null;
+    // Gesamtkosten = Lohn + Material + Eingangsrechnungen; Deckungsbeitrag in % von der Auftragssumme (Wunsch Andy 28.11.)
+    const kostenGesamt=lohnP+matNetto+erNetto;
+    const deckungsBeitrag=auftragsNetto?(auftragsNetto-kostenGesamt):null;
+    const dbProzent=deckungsBeitrag===null?null:deckungsBeitrag/auftragsNetto*100;
+    const dbFarbe=deckungsBeitrag===null?'var(--t2)':deckungsBeitrag>=0?'var(--green)':'var(--red)';
+    const dbProzentTxt=dbProzent===null?'':dbProzent.toLocaleString('de-DE',{maximumFractionDigits:1})+' %';
     const byMa={};pZeit.forEach(z=>{byMa[z.maId]=(byMa[z.maId]||0)+z.std;});
     const pAB=ausgangsBelegeVon(p);
     const abPruefen=pAB.filter(b=>b.status==='neu'&&b.betrag_status==='pruefen').length;
@@ -2363,7 +2368,8 @@ function renderControlling(){
           ${p.kunde?`<div style="font-size:12px;color:var(--t2)">👤 ${p.kunde}${p.ort?' · 📍'+p.ort:''}</div>`:''}
           <div class="cp-kurz">
             <span>💶 Auftrag <b>${auftragsNetto?num(auftragsNetto)+' €':'–'}</b></span>
-            <span>📊 Deckungsbeitrag <b style="color:${deckungsBeitrag===null?'var(--t2)':deckungsBeitrag>=0?'var(--green)':'var(--red)'}">${deckungsBeitrag===null?'–':num(deckungsBeitrag)+' €'}</b></span>
+            <span>🧱 Kosten <b>${num(kostenGesamt)} €</b></span>
+            <span>📊 Deckungsbeitrag <b style="color:${dbFarbe}">${deckungsBeitrag===null?'–':num(deckungsBeitrag)+' € · '+dbProzentTxt}</b></span>
             ${rechOffP>0.005?`<span>⏳ offen <b>${num(rechOffP)} €</b></span>`:''}
             ${nPruefen?`<span style="color:var(--orange)">⚠ ${nPruefen} zu prüfen</span>`:''}
           </div>
@@ -2376,6 +2382,16 @@ function renderControlling(){
           <div class="ctrl-kpi-val" style="color:var(--accent)">${auftragsNetto?num(auftragsNetto)+' €':'–'} <button class="edit-btn" onclick="openAuftragModal(${p.id})" title="Auftragssumme von Hand festlegen">✏</button></div>
           <div class="ctrl-kpi-lbl">Auftragssumme Netto</div>
           ${auf.text?`<div class="cp-quelle">${esc(auf.text)}${urspruenglich?` · ursprünglich ${num(auf.urspr)} €`:''}</div>`:''}
+        </div>
+        <div class="ctrl-kpi">
+          <div class="ctrl-kpi-val" style="color:var(--red)">${num(kostenGesamt)} €</div>
+          <div class="ctrl-kpi-lbl">Gesamtkosten Netto</div>
+          <div class="cp-quelle">Lohn ${num(lohnP)} € (${stundP} h) · Material ${num(matNetto)} € · Rechnungen ${num(erNetto)} €</div>
+        </div>
+        <div class="ctrl-kpi">
+          <div class="ctrl-kpi-val" style="color:${dbFarbe}">${deckungsBeitrag===null?'–':num(deckungsBeitrag)+' €'}</div>
+          <div class="ctrl-kpi-lbl">Deckungsbeitrag</div>
+          <div class="cp-quelle">${deckungsBeitrag===null?'keine Auftragssumme':`<b style="color:${dbFarbe};font-size:13px">${dbProzentTxt}</b> der Auftragssumme`}${erOhneBetrag?' · vorläufig, '+erOhneBetrag+' Rechn. ungeprüft':''}</div>
         </div>
         ${p.prog?`<div class="ctrl-kpi"><div class="ctrl-kpi-val">${p.prog}%</div><div class="ctrl-kpi-lbl">Fortschritt</div></div>`:''}
       </div>
@@ -2411,7 +2427,8 @@ function renderControlling(){
       <!-- 🧱 KOSTEN: Lohn, Material, Eingangsrechnungen -->
       <div class="cp-block">
         <div class="cp-block-head">
-          <div class="cp-block-title" style="color:var(--red)">🧱 Kosten</div>
+          <div class="cp-block-title" style="color:var(--red)">🧱 Kosten <span>· einzeln</span></div>
+          <div class="cp-betrag">${num(kostenGesamt)} €</div>
         </div>
         <div class="cp-zeile">
           <div><b>Lohn</b> <span class="cp-hinweis">${stundP} h</span></div>
@@ -2449,7 +2466,7 @@ function renderControlling(){
       <div class="cp-block">
         <div class="cp-zeile" style="padding-top:12px">
           <div><b>📊 Deckungsbeitrag</b> <span class="cp-hinweis">Auftragssumme − Lohn − Material − Eingangsrechnungen</span></div>
-          <div class="cp-betrag" style="color:${deckungsBeitrag===null?'var(--t2)':deckungsBeitrag>=0?'var(--green)':'var(--red)'}">${deckungsBeitrag===null?'– (keine Auftragssumme)':num(deckungsBeitrag)+' €'}</div>
+          <div class="cp-betrag" style="color:${dbFarbe}">${deckungsBeitrag===null?'– (keine Auftragssumme)':num(deckungsBeitrag)+' € · '+dbProzentTxt}</div>
         </div>
         ${erOhneBetrag?`<div class="cp-leer" style="padding-top:0">⚠ ${erOhneBetrag} Eingangsrechnung${erOhneBetrag!==1?'en':''} noch nicht geprüft – zählen erst nach Bestätigung, Ergebnis noch nicht vollständig</div>`:''}
       </div>
