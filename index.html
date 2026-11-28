@@ -2480,7 +2480,7 @@ function renderControlling(){
   document.getElementById('ctrl-rech-content').innerHTML=`
     <div class="ctrl-section">
       <div class="ctrl-section-title"><span>🧾</span> Alle Rechnungen der aktiven Projekte (${yRech.length} Stück · davon ${yRechJahr.length} in ${year} gestellt)</div>
-      ${rechSorted.length?`<div style="overflow-x:auto"><table class="ctrl-table">
+      ${rechSorted.length?`<div class="liste-box">${listenSucheFeld('kundenrechnungen')}<div style="overflow-x:auto"><table class="ctrl-table">
         <thead><tr><th>Nr.</th><th>Datum</th><th>Projekt</th><th>Beschreibung</th><th>Netto</th><th>MwSt</th><th>Brutto</th><th>Fälligkeit</th><th>Status</th><th></th></tr></thead>
         <tbody>
           ${rechSorted.map(r=>{
@@ -2513,8 +2513,9 @@ function renderControlling(){
             <td colspan="3"></td>
           </tr>
         </tfoot>
-      </table></div>` : '<div style="padding:20px;color:var(--t2);text-align:center">Keine Rechnungen in diesem Jahr</div>'}
+      </table></div><div class="cp-leer liste-leer" style="display:none">Keine Rechnung passt zur Suche.</div></div>` : '<div style="padding:20px;color:var(--t2);text-align:center">Keine Rechnungen in diesem Jahr</div>'}
     </div>`;
+  document.querySelectorAll('#page-controlling input[data-liste]').forEach(i=>{ if(i.value) filterListe(i); });
 
   // ── TAB 4: RECHNUNGSORDNER ──
   renderRechOrdner();
@@ -2843,13 +2844,34 @@ function renderEingangsReSection(p, pER, erNetto, erOhneBetrag){
       ${pER.length?`<button class="btn btn-ghost btn-sm" onclick="toggleEingangsRe('${pid}')">${offen?'▲ Liste ausblenden':'▼ Liste anzeigen'}</button>`:''}
       <button class="btn btn-primary btn-sm" onclick="openEingangsReModal(${p.id})">＋ Eingangsrechnung hinzufügen</button>
     </div>
-    ${pER.length&&offen?`<div style="overflow-x:auto;padding:0 0 8px">
+    ${pER.length&&offen?`<div class="liste-box">
+      <div style="padding:0 18px">${listenSucheFeld('er-'+pid)}</div>
+      <div style="overflow-x:auto;padding:0 0 8px">
       <table class="ctrl-table">
         <thead><tr><th>Datum</th><th>Absender</th><th>Betreff / Datei</th><th>Netto</th><th></th></tr></thead>
         <tbody>${rows}</tbody>
       </table>
+      </div>
+      <div class="cp-leer liste-leer" style="display:none">Keine Rechnung passt zur Suche.</div>
     </div>`:''}
   </div>`;
+}
+
+// Rechnungslisten im Controlling durchsuchen (Wunsch Andy 28.11.): Zeilen beim Tippen filtern – Lieferant, Nr., Betreff,
+// Datei, Betrag, Datum. Suchtext je Liste bleibt beim Neuzeichnen (✓, 🗑 …) erhalten.
+const listenSuche={};
+const listenNorm=s=>psuNorm(s).replace(/(\d)\.(?=\d{3})/g,'$1');   // „1.234,56“ auch mit „1234“ finden
+function listenSucheFeld(key){
+  return `<input class="fi" type="search" data-liste="${esc(key)}" value="${esc(listenSuche[key]||'')}" autocomplete="off"
+    placeholder="🔍 Suchen: Lieferant, Nr., Betreff, Betrag, Datum …" oninput="listenSuche[this.dataset.liste]=this.value;filterListe(this)" style="margin-bottom:8px">`;
+}
+function filterListe(inp){
+  const box=inp.closest('.liste-box'), tb=box&&box.querySelector('table tbody');
+  if(!tb) return;
+  const worte=listenNorm(inp.value).split(/\s+/).filter(Boolean);
+  let n=0;
+  [...tb.rows].forEach(tr=>{ const ok=worte.every(w=>listenNorm(tr.textContent).includes(w)); tr.style.display=ok?'':'none'; if(ok) n++; });
+  const leer=box.querySelector('.liste-leer'); if(leer) leer.style.display=(tb.rows.length&&!n)?'':'none';
 }
 
 function toggleEingangsRe(pid){
