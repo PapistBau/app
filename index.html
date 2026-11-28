@@ -2727,7 +2727,7 @@ function psuZu(inp){
 
 async function loadEingangsrechnungen(){
   try{
-    const sel='id,projekt_id,ordner_name,absender,betreff,mail_datum,dateiname,storage_pfad,betrag_netto,betrag_brutto,betrag_mwst,betrag_status,betrag_hinweis,rechnungsnummer,status';
+    const sel='id,projekt_id,ordner_name,absender,betreff,mail_datum,dateiname,storage_pfad,betrag_netto,betrag_brutto,betrag_mwst,betrag_status,betrag_hinweis,rechnungsnummer,status,rechnungsart';
     const rows=[];
     for(let off=0;;off+=1000){
       // 'eigene' (Andys Kundenrechnungen), 'kein_beleg' (Auftragsbestätigungen usw.) und 'geloescht' sind keine Kosten;
@@ -2824,6 +2824,7 @@ function renderEingangsReSection(p, pER, erNetto, erOhneBetrag){
     return`<tr>
       <td style="white-space:nowrap">${datum}</td>
       <td>${esc(absenderName(r.absender))}${r.status==='manuell'?' <span class="badge b-purple" style="font-size:10px">von Hand</span>':''}
+        ${erArtBadge(r)}
         ${r.rechnungsnummer?`<div style="font-size:11px;color:var(--t2)">Nr. ${esc(r.rechnungsnummer)}</div>`:''}</td>
       <td style="color:var(--t2)">${esc(r.betreff||'')}<div style="font-size:11px">${esc(r.dateiname)}</div></td>
       <td style="font-weight:700;white-space:nowrap">${betrag}</td>
@@ -2872,6 +2873,15 @@ function filterListe(inp){
   let n=0;
   [...tb.rows].forEach(tr=>{ const ok=worte.every(w=>listenNorm(tr.textContent).includes(w)); tr.style.display=ok?'':'none'; if(ok) n++; });
   const leer=box.querySelector('.liste-leer'); if(leer) leer.style.display=(tb.rows.length&&!n)?'':'none';
+}
+
+// Art der Eingangsrechnung sichtbar machen (Wunsch Andy 28.11.) – vom Abgleich aus dem PDF gelesen (Spalte rechnungsart)
+const ER_ART={schluss:['Schlussrechnung','b-green'], abschlag:['Abschlag','b-blue'], rechnung:['Rechnung',''],
+  korrektur:['Korrektur / Storno','b-purple'], gutschrift:['Gutschrift','b-purple']};
+function erArtBadge(r){
+  const a=ER_ART[r.rechnungsart];
+  if(!a) return '';
+  return `<div><span class="badge ${a[1]}" style="font-size:10px${a[1]?'':';background:var(--card2);color:var(--t2)'}">${a[0]}</span></div>`;
 }
 
 function toggleEingangsRe(pid){
