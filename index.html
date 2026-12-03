@@ -2311,13 +2311,14 @@ function renderControlling(){
   document.getElementById('ctrl-proj-content').innerHTML = aktivProjekte.length ? aktivProjekte.map(p=>{
     const sc=SC[p.typ]||SC.laufend;
     const pRech=rechnungen.filter(r=>r.projId===p.id);
-    const pZeit=zeiten.filter(z=>z.projId===p.id);
+    const pZeit=zeiten.filter(z=>String(z.projId)===String(p.id));
     const pMat=material.filter(m=>String(m.projId)===String(p.id));
     const pRechZ=pRech.filter(rechZaehlt);
     const rechSum=pRechZ.reduce((a,r)=>a+(r.netto||r.betrag),0);
     const rechBezP=pRechZ.filter(r=>r.status==='bezahlt').reduce((a,r)=>a+(r.netto||r.betrag),0);
     const rechOffP=rechSum-rechBezP;
     const stundP=pZeit.reduce((a,z)=>a+z.std,0);
+    const stundTxt=stundP.toLocaleString('de-DE',{maximumFractionDigits:2})+' h';
     const lohnP=workers.reduce((a,w)=>{const h=pZeit.filter(z=>z.maId===w.id).reduce((x,z)=>x+z.std,0);return a+h*(w.lohn||0);},0);
     const matNetto=pMat.reduce((a,m)=>a+m.netto,0);
     const pER=erByProj[String(p.id)]||[];
@@ -2369,6 +2370,7 @@ function renderControlling(){
           <div class="cp-kurz">
             <span>💶 Auftrag <b>${auftragsNetto?num(auftragsNetto)+' €':'–'}</b></span>
             <span>🧱 Kosten <b>${num(kostenGesamt)} €</b></span>
+            <span>⏱ Stunden <b>${stundTxt}</b></span>
             <span>📊 Deckungsbeitrag <b style="color:${dbFarbe}">${deckungsBeitrag===null?'–':num(deckungsBeitrag)+' € · '+dbProzentTxt}</b></span>
             ${rechOffP>0.005?`<span>⏳ offen <b>${num(rechOffP)} €</b></span>`:''}
             ${nPruefen?`<span style="color:var(--orange)">⚠ ${nPruefen} zu prüfen</span>`:''}
@@ -2386,13 +2388,14 @@ function renderControlling(){
         <div class="ctrl-kpi">
           <div class="ctrl-kpi-val" style="color:var(--red)">${num(kostenGesamt)} €</div>
           <div class="ctrl-kpi-lbl">Gesamtkosten Netto</div>
-          <div class="cp-quelle">Lohn ${num(lohnP)} € (${stundP} h) · Material ${num(matNetto)} € · Rechnungen ${num(erNetto)} €</div>
+          <div class="cp-quelle">Lohn ${num(lohnP)} € · Material ${num(matNetto)} € · Rechnungen ${num(erNetto)} €</div>
         </div>
         <div class="ctrl-kpi">
           <div class="ctrl-kpi-val" style="color:${dbFarbe}">${deckungsBeitrag===null?'–':num(deckungsBeitrag)+' €'}</div>
           <div class="ctrl-kpi-lbl">Deckungsbeitrag</div>
           <div class="cp-quelle">${deckungsBeitrag===null?'keine Auftragssumme':`<b style="color:${dbFarbe};font-size:13px">${dbProzentTxt}</b> der Auftragssumme`}${erOhneBetrag?' · vorläufig, '+erOhneBetrag+' Rechn. ungeprüft':''}</div>
         </div>
+        <div class="ctrl-kpi"><div class="ctrl-kpi-val" style="color:var(--blue)">${stundTxt}</div><div class="ctrl-kpi-lbl">Gesamtstunden</div></div>
         ${p.prog?`<div class="ctrl-kpi"><div class="ctrl-kpi-val">${p.prog}%</div><div class="ctrl-kpi-lbl">Fortschritt</div></div>`:''}
       </div>
 
@@ -2431,7 +2434,7 @@ function renderControlling(){
           <div class="cp-betrag">${num(kostenGesamt)} €</div>
         </div>
         <div class="cp-zeile">
-          <div><b>Lohn</b> <span class="cp-hinweis">${stundP} h</span></div>
+          <div><b>Lohn</b> <span class="cp-hinweis">${stundTxt}</span></div>
           <div class="cp-betrag">${lohnP?num(lohnP)+' €':'–'}</div>
         </div>
         ${stundP>0?`
@@ -3584,7 +3587,7 @@ function openDetail(id){
   const p=projects.find(x=>x.id===id);if(!p)return;
   const s=SC[p.typ]||SC.laufend;
   const pr=parseInt(p.prog)||0;
-  const hrs=zeiten.filter(z=>z.projId===id).reduce((a,z)=>a+z.std,0);
+  const hrs=zeiten.filter(z=>String(z.projId)===String(id)).reduce((a,z)=>a+z.std,0);
   const pTodos=todos.filter(t=>t.projId===id);
   const pFotos=fotos.filter(f=>f.projId===id);
   const pRech=rechnungen.filter(r=>r.projId===id);
