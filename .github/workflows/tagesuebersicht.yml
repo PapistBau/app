@@ -1,0 +1,74 @@
+# Tägliche Übersicht per Mail (Projekte, Angebote, Aufgaben-PDF): scripts/tagesuebersicht.py
+# GitHub startet Zeitpläne oft Stunden zu spät. Deshalb stößt Andys PC den Ablauf um 5:00 Uhr an (geplante Aufgabe);
+# die Zeiten unten sind nur die Reserve, falls der PC aus ist. Der Merker "gesendet-<Datum>" verhindert doppelte Mails.
+# Achtung: Das Repository ist öffentlich, die Protokolle auch → das Skript gibt nur Zahlen aus, keine Dateien als Artefakt ablegen!
+name: Tagesübersicht
+
+on:
+  schedule:
+    - cron: "7 3,4,5,8,11 * * *"   # UTC; in deutscher Winterzeit eine Stunde später, vor 5 Uhr wird nichts verschickt
+  workflow_dispatch:
+    inputs:
+      erzwingen:
+        description: "Auch senden, wenn heute schon eine Übersicht verschickt wurde"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: write           # nur für die Wachhalte-Schaltung unten
+
+concurrency:
+  group: tagesuebersicht
+  cancel-in-progress: false
+
+jobs:
+  mail:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Datum und Uhrzeit (deutsche Zeit)
+        id: zeit
+        run: |
+          echo "tag=$(TZ=Europe/Berlin date +%F)" >> "$GITHUB_OUTPUT"
+          # stark verspätete Läufe von gestern nicht mitten in der Nacht verschicken
+          [ "$(TZ=Europe/Berlin date +%-H)" -ge 5 ] && echo "tagsueber=ja" >> "$GITHUB_OUTPUT" || true
+
+      - name: Heute schon verschickt?
+        id: merker
+        uses: actions/cache/restore@v4
+        with:
+          path: gesendet.txt
+          key: gesendet-${{ steps.zeit.outputs.tag }}
+          lookup-only: true
+
+      - uses: actions/checkout@v4
+
+      - name: Selbsttest (ohne Zugangsdaten)
+        run: python3 scripts/tagesuebersicht.py --selbsttest
+
+      - name: Übersicht verschicken
+        id: senden
+        if: inputs.erzwingen || (steps.zeit.outputs.tagsueber == 'ja' && steps.merker.outputs.cache-hit != 'true')
+        env:
+          IMAP_USER: ${{ secrets.IMAP_USER }}
+          IMAP_PASSWORD: ${{ secrets.IMAP_PASSWORD }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          MAIL_AN: info@papist-bau.de
+        run: |
+          python3 scripts/tagesuebersicht.py
+          date > gesendet.txt
+
+      - name: Merken, dass heute verschickt wurde
+        if: steps.senden.outcome == 'success' && steps.merker.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: gesendet.txt
+          key: gesendet-${{ steps.zeit.outputs.tag }}
+
+      # GitHub schaltet zeitgesteuerte Abläufe in öffentlichen Repositories nach 60 Tagen ohne Änderung ab
+      - name: Wachhalten
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/tagesuebersicht.yml/enable" || true
