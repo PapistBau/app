@@ -24,6 +24,7 @@ import ssl
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.request
 from zoneinfo import ZoneInfo
 
@@ -186,14 +187,25 @@ def als_pdf(seite):
 
 # ── Laden und Verschicken ──
 
+def hole_json(req, pausen=(5, 20, 60)):
+    """Nur lesend, darf also bei kurzen Verbindungsaussetzern wiederholt werden."""
+    for pause in (*pausen, None):
+        try:
+            with urllib.request.urlopen(req, timeout=30) as res:
+                return json.load(res)
+        except OSError:   # URLError, Zeitüberschreitung, Verbindungsabbruch
+            if pause is None:
+                raise
+            time.sleep(pause)
+
+
 def lade(tabelle):
     key = os.environ["SUPABASE_SERVICE_KEY"]
     zeilen = []
     while True:
         req = urllib.request.Request(f"{SB_URL}/rest/v1/{tabelle}?select=data&order=id&offset={len(zeilen)}&limit=1000",
                                      headers={"apikey": key, "Authorization": "Bearer " + key})
-        with urllib.request.urlopen(req, timeout=60) as res:
-            seite = json.load(res)
+        seite = hole_json(req)
         zeilen += [z["data"] for z in seite]
         if len(seite) < 1000:
             return zeilen
