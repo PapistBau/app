@@ -1,5 +1,6 @@
 """
-Tägliche Übersicht per Mail: laufende Projekte, Angebote (erstellt / ausstehend) und als PDF-Anhang alle offenen Projektaufgaben.
+Tägliche Übersicht per Mail: kurze Mail mit den Zahlen, dazu zwei PDFs:
+„Projekte und Angebote“ (laufend, ausstehend, erstellt) und „Offene Projektaufgaben“.
 Liest nur (Tabellen projects, todos) und ändert nichts. Archivierte Projekte und erledigte Aufgaben bleiben außen vor – wie in der App.
 
 Läuft als GitHub-Ablauf (.github/workflows/tagesuebersicht.yml). Zugangsdaten nur aus Umgebungsvariablen (GitHub Secrets).
@@ -11,6 +12,7 @@ WICHTIG: Repository und Protokolle sind öffentlich → dieses Skript gibt NUR Z
 """
 
 import argparse
+import base64
 import datetime
 import email.message
 import email.utils
@@ -18,6 +20,7 @@ import html
 import json
 import os
 import pathlib
+import re
 import shutil
 import smtplib
 import ssl
@@ -32,13 +35,9 @@ SB_URL = os.environ.get("SUPABASE_URL", "https://bthbicznechsnnowkxjz.supabase.c
 APP_LINK = "https://papistbau.github.io/app/"
 TAGE = ["Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag"]
 
-# (Typ in der App, Überschrift, Farbe) – Reihenfolge = Reihenfolge in Mail und PDF
-MAIL_GRUPPEN = [
-    ("laufend", "Laufende Projekte", "#1f6feb"),
-    ("angebot-offen", "Angebote ausstehend", "#cf222e"),
-    ("angebot", "Angebote erstellt", "#b87900"),
-]
-PDF_GRUPPEN = MAIL_GRUPPEN + [("anfrage", "Anfragen", "#8250df"), ("abgeschlossen", "Abgeschlossene Projekte", "#1a7f37")]
+# (Typ in der App, Überschrift) – Reihenfolge = Reihenfolge in Mail und PDFs
+MAIL_GRUPPEN = [("laufend", "Laufende Projekte"), ("angebot-offen", "Angebote ausstehend"), ("angebot", "Angebote erstellt")]
+PDF_GRUPPEN = MAIL_GRUPPEN + [("anfrage", "Anfragen"), ("abgeschlossen", "Abgeschlossene Projekte")]
 PRIO = {"hoch": 0, "mittel": 1, "niedrig": 2}
 
 
@@ -61,7 +60,7 @@ def mz(n, eins, viele):
 # ── Auswahl (gleiche Regeln wie in der App) ──
 
 def gruppiere(projects, todos, gruppen):
-    """→ [(Überschrift, Farbe, [(Projekt, [offene Aufgaben])])]"""
+    """→ [(Überschrift, [(Projekt, [offene Aufgaben])])]"""
     offen = {}
     for t in todos:
         if t.get("projId") and not t.get("done"):
@@ -69,10 +68,10 @@ def gruppiere(projects, todos, gruppen):
     for liste in offen.values():
         liste.sort(key=lambda t: (PRIO.get(t.get("prio"), 1), t.get("due") or "9999"))
     out = []
-    for typ, titel, farbe in gruppen:
+    for typ, titel in gruppen:
         ps = [p for p in projects if p.get("typ") == typ and not p.get("archiviert")]
         ps.sort(key=lambda p: str(p.get("name") or "").strip().casefold())
-        out.append((titel, farbe, [(p, offen.get(str(p["id"]), [])) for p in ps]))
+        out.append((titel, [(p, offen.get(str(p["id"]), [])) for p in ps]))
     return out
 
 
@@ -83,87 +82,115 @@ def unterzeile(p):
     return " · ".join(t for t in teile if t and t.casefold() not in name)
 
 
-# ── Mail ──
+# ── Gestaltung der PDFs (Kopf wie auf dem Briefpapier) ──
 
-def mail_html(projects, todos, heute, anhang):
-    gruppen = gruppiere(projects, todos, MAIL_GRUPPEN)
-    kacheln = "".join(
-        f'<td width="33%" style="padding:10px 6px;text-align:center;border-top:4px solid {f};background:#f6f8fa">'
-        f'<div style="font-size:26px;font-weight:bold;color:{f}">{len(ps)}</div><div style="font-size:12px;color:#57606a">{t}</div></td>'
-        for t, f, ps in gruppen)
-    teile = []
-    for titel, farbe, ps in gruppen:
-        zeilen = ""
-        for p, auf in ps:
-            unten = unterzeile(p)
-            zeilen += (
-                '<tr><td style="padding:8px 4px;border-bottom:1px solid #e5e8eb">'
-                f'<div style="font-size:15px;color:#1f2328">{e(p.get("name"))}</div>'
-                + (f'<div style="font-size:12px;color:#6e7781">{e(unten)}</div>' if unten else "")
-                + '</td><td style="padding:8px 4px;border-bottom:1px solid #e5e8eb;text-align:right;white-space:nowrap;'
-                f'font-size:12px;color:#9a6700">{mz(len(auf), "Aufgabe", "Aufgaben") if auf else ""}</td></tr>')
-        zeilen = zeilen or '<tr><td style="padding:8px 4px;color:#6e7781">Keine</td></tr>'
-        teile.append(f'<h2 style="font-size:17px;color:{farbe};margin:24px 0 4px">{titel} ({len(ps)})</h2>'
-                     f'<table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse">{zeilen}</table>')
-    hinweis = ("Alle offenen Projektaufgaben stehen im angehängten PDF." if anhang else "Zurzeit sind keine Projektaufgaben offen.")
-    return (
-        '<!DOCTYPE html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>'
-        '<body style="margin:0;padding:14px;font-family:Arial,Helvetica,sans-serif;background:#ffffff"><div style="max-width:640px;margin:0 auto">'
-        f'<h1 style="font-size:21px;margin:0 0 12px;color:#1f2328">Übersicht {TAGE[heute.weekday()]}, {heute:%d.%m.%Y}</h1>'
-        f'<table width="100%" cellpadding="0" cellspacing="4"><tr>{kacheln}</tr></table>'
-        f'<p style="font-size:14px;color:#1f2328">{hinweis}</p>{"".join(teile)}'
-        f'<p style="font-size:12px;color:#6e7781;margin-top:24px"><a href="{APP_LINK}">Zur App</a></p></div></body></html>')
-
-
-def mail_text(projects, todos, heute):
-    out = [f"Übersicht {TAGE[heute.weekday()]}, {heute:%d.%m.%Y}"]
-    for titel, _, ps in gruppiere(projects, todos, MAIL_GRUPPEN):
-        out += ["", f"{titel} ({len(ps)})"]
-        out += [f"- {str(p.get('name') or '').strip()}" + (f" ({mz(len(a), 'Aufgabe', 'Aufgaben')})" if a else "") for p, a in ps]
-    return "\n".join(out) + "\n"
-
-
-# ── Aufgaben-PDF ──
+LOGO = pathlib.Path(__file__).with_name("logo.png")
+MONATE = ["Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November", "Dezember"]
 
 PDF_CSS = """
-@page{size:A4;margin:16mm 15mm 16mm;@bottom-right{content:"Seite " counter(page) " von " counter(pages);font:9px Arial;color:#6e7781}}
-body{font-family:Arial,Helvetica,sans-serif;color:#1f2328;margin:0;font-size:12px;-webkit-print-color-adjust:exact}
-h1{font-size:21px;margin:0}.sub{color:#57606a;margin:3px 0 14px}
-h2{font-size:14px;margin:20px 0 6px;break-after:avoid}
-.p{border-left:4px solid;padding:2px 0 2px 11px;margin:0 0 14px}
-.n{font-weight:bold;font-size:13px;break-after:avoid}.k{color:#6e7781;font-size:11px;break-after:avoid}
-.t{display:flex;gap:8px;margin-top:7px}.b{flex:none;width:11px;height:11px;border:1.3px solid #57606a;border-radius:2px;margin-top:1px}
-.x{flex:1}.z{white-space:pre-wrap;color:#444c56;font-size:11px;line-height:1.4;margin-top:2px}
-.r{color:#cf222e;font-weight:bold}.d{color:#57606a}
+@page{size:A4;margin:14mm 15mm 16mm;@bottom-right{content:"Seite " counter(page) " von " counter(pages);font:9px Arial;color:#666}}
+*{box-sizing:border-box}
+body{font-family:Arial,Helvetica,sans-serif;color:#111;margin:0;font-size:12px;-webkit-print-color-adjust:exact}
+header{display:flex;justify-content:space-between;align-items:flex-end;border-bottom:2px solid #111;padding-bottom:10px}
+header img{height:58px}h1{font-size:23px;margin:0 0 3px}.sub{color:#555;font-size:12px}
+h2{font-size:15px;margin:22px 0 9px;display:flex;justify-content:space-between;break-after:avoid}h2 span{font-weight:normal;color:#555}
+.raster{display:grid;grid-template-columns:1fr 1fr;gap:9px}
+.karte{border:1px solid #999;border-radius:3px;padding:10px 12px;break-inside:avoid;display:flex;flex-direction:column;min-height:58px}
+.name{font-weight:bold;font-size:12.5px;line-height:1.3}.ku{color:#555;font-size:11px;margin-top:2px}
+.auf{margin-top:auto;padding-top:7px;font-size:11px}
+.projekt{border:1px solid #999;border-radius:3px;margin:0 0 11px;box-decoration-break:clone;-webkit-box-decoration-break:clone;padding-bottom:3px}
+.zus{break-inside:avoid}
+.ph{background:#ededed;padding:8px 12px}
+.t{display:flex;gap:9px;padding:8px 12px;border-top:1px solid #ddd}.ph+.t{border-top:0}
+.b{flex:none;width:12px;height:12px;border:1.4px solid #333;border-radius:2px;margin-top:1px}
+.x{flex:1;min-width:0}.tt{font-weight:bold}.z{white-space:pre-wrap;color:#333;font-size:11px;line-height:1.45;margin-top:3px}
+.lang{columns:2;column-gap:20px}.r{color:#c00000;font-weight:bold}.d{color:#555;font-weight:normal}
 """
 
 
+def langes_datum(d):
+    return f"{TAGE[d.weekday()]}, {d.day}. {MONATE[d.month - 1]} {d.year}"
+
+
+def pdf_seite(titel, unten, heute, inhalt):
+    logo = base64.b64encode(LOGO.read_bytes()).decode()
+    return (f'<!DOCTYPE html><html lang="de"><head><meta charset="utf-8"><title>{titel}</title><style>{PDF_CSS}</style></head><body>'
+            f'<header><div><h1>{titel}</h1><div class="sub">{langes_datum(heute)}{" · " + unten if unten else ""}</div></div>'
+            f'<img src="data:image/png;base64,{logo}" alt="Papist Bau"></header>{inhalt}</body></html>')
+
+
+def projektkopf(p):
+    unten = unterzeile(p)
+    return f'<div class="name">{e(p.get("name"))}</div>' + (f'<div class="ku">{e(unten)}</div>' if unten else "")
+
+
+def uebersicht_html(projects, todos, heute):
+    """PDF 1: jedes Projekt und jedes Angebot in einem eigenen Kasten."""
+    teile = []
+    for titel, ps in gruppiere(projects, todos, MAIL_GRUPPEN):
+        karten = "".join(
+            f'<div class="karte">{projektkopf(p)}'
+            + (f'<div class="auf">{mz(len(a), "offene Aufgabe", "offene Aufgaben")}</div>' if a else "")
+            + "</div>" for p, a in ps)
+        teile.append(f'<h2>{titel}<span>{len(ps)}</span></h2><div class="raster">{karten}</div>')
+    return pdf_seite("Projekte und Angebote", "", heute, "".join(teile))
+
+
 def aufgaben_html(projects, todos, heute):
-    """→ (HTML, Anzahl offener Aufgaben, Anzahl Projekte)"""
+    """PDF 2: alle offenen Aufgaben je Projekt → (HTML, Anzahl Aufgaben, Anzahl Projekte)"""
     teile, n_auf, n_proj = [], 0, 0
-    for titel, farbe, ps in gruppiere(projects, todos, PDF_GRUPPEN):
+    for titel, ps in gruppiere(projects, todos, PDF_GRUPPEN):
         ps = [(p, a) for p, a in ps if a]
         if not ps:
             continue
-        teile.append(f'<h2 style="color:{farbe}">{titel}</h2>')
+        teile.append(f"<h2>{titel}<span>{mz(sum(len(a) for _, a in ps), 'Aufgabe', 'Aufgaben')}</span></h2>")
         for p, auf in ps:
             n_proj += 1
             n_auf += len(auf)
-            unten = unterzeile(p)
-            teile.append(f'<div class="p" style="border-color:{farbe}"><div class="n">{e(p.get("name"))}</div>'
-                         + (f'<div class="k">{e(unten)}</div>' if unten else ""))
+            zeilen, laenge = [], 0
             for t in auf:
-                zusatz = ' <span class="r">· hoch</span>' if t.get("prio") == "hoch" else ""
+                zusatz = ' <span class="r">dringend</span>' if t.get("prio") == "hoch" else ""
                 if t.get("due"):
                     spaet = t["due"] < heute.isoformat()
-                    zusatz += f' <span class="{"r" if spaet else "d"}">· {"überfällig seit" if spaet else "bis"} {e(tag(t["due"]))}</span>'
-                notiz = f'<div class="z">{e(t.get("notiz"))}</div>' if e(t.get("notiz")) else ""
-                teile.append(f'<div class="t"><div class="b"></div><div class="x">{e(t.get("text"))}{zusatz}{notiz}</div></div>')
-            teile.append("</div>")
-    kopf = (f'<h1>Offene Projektaufgaben</h1><div class="sub">Papist Bau · {TAGE[heute.weekday()]}, {heute:%d.%m.%Y} · '
-            f'{mz(n_auf, "Aufgabe", "Aufgaben")} in {mz(n_proj, "Projekt", "Projekten")}</div>')
-    return (f'<!DOCTYPE html><html lang="de"><head><meta charset="utf-8"><title>Offene Projektaufgaben</title><style>{PDF_CSS}</style></head>'
-            f'<body>{kopf}{"".join(teile)}</body></html>', n_auf, n_proj)
+                    zusatz += f' <span class="{"r" if spaet else "d"}">{"überfällig seit" if spaet else "bis"} {e(tag(t["due"]))}</span>'
+                notiz = str(t.get("notiz") or "").strip()
+                if notiz:
+                    notiz = f'<div class="z{" lang" if notiz.count(chr(10)) >= 12 else ""}">{e(notiz)}</div>'
+                laenge += 2 + notiz.count(chr(10))
+                zeilen.append(f'<div class="t"><div class="b"></div><div class="x"><div class="tt">{e(t.get("text"))}{zusatz}</div>{notiz}</div></div>')
+            # Kurze Projekte bleiben ganz auf einer Seite; bei langen steht der Name nie allein am Seitenende
+            kopf = f'<div class="ph">{projektkopf(p)}</div>'
+            if laenge <= 30:
+                teile.append(f'<div class="projekt zus">{kopf}{"".join(zeilen)}</div>')
+            else:
+                teile.append(f'<div class="projekt"><div class="zus">{kopf}{zeilen[0]}</div>{"".join(zeilen[1:])}</div>')
+    unten = f'{mz(n_auf, "Aufgabe", "Aufgaben")} in {mz(n_proj, "Projekt", "Projekten")}'
+    return pdf_seite("Offene Projektaufgaben", unten, heute, "".join(teile)), n_auf, n_proj
+
+
+# ── Mail: nur die Zahlen, alles Weitere steht in den PDFs ──
+
+def mail_zahlen(projects, todos, n_auf):
+    return [(titel, len(ps)) for titel, ps in gruppiere(projects, todos, MAIL_GRUPPEN)] + [("Offene Projektaufgaben", n_auf)]
+
+
+def mail_html(zahlen, heute, logo_cid):
+    zeilen = "".join(
+        f'<tr><td style="padding:13px 0;border-bottom:1px solid #cccccc;font-size:16px;color:#111111">{t}</td>'
+        f'<td style="padding:13px 0;border-bottom:1px solid #cccccc;font-size:22px;font-weight:bold;text-align:right;color:#111111">{n}</td></tr>'
+        for t, n in zahlen)
+    return (
+        '<!DOCTYPE html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>'
+        '<body style="margin:0;padding:18px;font-family:Arial,Helvetica,sans-serif;background:#ffffff"><div style="max-width:480px;margin:0 auto">'
+        f'<img src="cid:{logo_cid}" alt="Papist Bau" width="190" style="display:block;border:0">'
+        f'<h1 style="font-size:20px;margin:14px 0 0;padding-bottom:12px;border-bottom:2px solid #111111;color:#111111">{langes_datum(heute)}</h1>'
+        f'<table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse">{zeilen}</table>'
+        '<p style="font-size:15px;line-height:1.5;color:#111111;margin:18px 0">Die Einzelheiten stehen in den angehängten PDFs.</p>'
+        f'<p style="font-size:15px;margin:0"><a href="{APP_LINK}" style="color:#111111">App öffnen</a></p></div></body></html>')
+
+
+def mail_text(zahlen, heute):
+    return "\n".join([langes_datum(heute), ""] + [f"{t}: {n}" for t, n in zahlen] + ["", "Die Einzelheiten stehen in den angehängten PDFs.", APP_LINK, ""])
 
 
 def als_pdf(seite):
@@ -219,10 +246,16 @@ def baue_mail(projects, todos, heute, von, an):
     m["To"] = an
     m["Date"] = email.utils.localtime()
     m["Message-ID"] = email.utils.make_msgid(domain=von.split("@")[-1])
-    m.set_content(mail_text(projects, todos, heute))
-    m.add_alternative(mail_html(projects, todos, heute, bool(n_auf)), subtype="html")
+    zahlen = mail_zahlen(projects, todos, n_auf)
+    cid = email.utils.make_msgid(domain=von.split("@")[-1])
+    m.set_content(mail_text(zahlen, heute))
+    m.add_alternative(mail_html(zahlen, heute, cid[1:-1]), subtype="html")
+    m.get_payload()[1].add_related(LOGO.read_bytes(), "image", "png", cid=cid, disposition="inline", filename="logo.png")
+    anhaenge = [("Projekte_und_Angebote", uebersicht_html(projects, todos, heute))]
     if n_auf:
-        m.add_attachment(als_pdf(seite), maintype="application", subtype="pdf", filename=f"Projektaufgaben_{heute:%Y-%m-%d}.pdf")
+        anhaenge.append(("Projektaufgaben", seite))
+    for name, inhalt in anhaenge:
+        m.add_attachment(als_pdf(inhalt), maintype="application", subtype="pdf", filename=f"{name}_{heute:%Y-%m-%d}.pdf")
     return m, n_auf
 
 
@@ -246,9 +279,11 @@ def selbsttest():
     assert seite.index("Eilig") < seite.index("Später") < seite.index("Rest")
     assert "überfällig seit 02.01.2026" in seite and "bis 09.01.2026" in seite
     assert not any(w in seite for w in ("Erledigtes", "Archiviertes", "Ohne Projekt", "<Muster>"))
-    h = mail_html(ps, ts, heute, True)
-    assert "Montag, 05.01.2026" in h and "Laufende Projekte (1)" in h and "2 Aufgaben" in h and "Altes" not in h and "Fertig" not in h
-    assert "Angebote ausstehend (0)" in mail_text(ps, ts, heute)
+    h = uebersicht_html(ps, ts, heute)
+    assert "Montag, 5. Januar 2026" in h and "Laufende Projekte<span>1<" in h and "2 offene Aufgaben" in h
+    assert "Altes" not in h and "Fertig" not in h and "<Muster>" not in h
+    z = mail_zahlen(ps, ts, n_auf)
+    assert [n for _, n in z] == [1, 0, 1, 3] and "Angebote ausstehend: 0" in mail_text(z, heute)
     assert unterzeile(ps[0]) == "Testort"
     print("Selbsttest ok")
 
@@ -274,7 +309,8 @@ def main():
         m, n = baue_mail(projects, todos, heute, "test@example.com", "test@example.com")
         ziel = pathlib.Path(a.ausgabe)
         ziel.mkdir(parents=True, exist_ok=True)
-        (ziel / "mail.html").write_text(m.get_body(("html",)).get_content(), encoding="utf-8")
+        logo = "data:image/png;base64," + base64.b64encode(LOGO.read_bytes()).decode()
+        (ziel / "mail.html").write_text(re.sub(r"cid:[^\"]+", logo, m.get_body(("html",)).get_content()), encoding="utf-8")
         for teil in m.iter_attachments():
             (ziel / teil.get_filename()).write_bytes(teil.get_content())
         print(f"Dateien geschrieben, {n} offene Aufgaben, nichts verschickt")
