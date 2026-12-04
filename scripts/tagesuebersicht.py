@@ -94,10 +94,10 @@ body{font-family:Arial,Helvetica,sans-serif;color:#111;margin:0;font-size:12px;-
 header{display:flex;justify-content:space-between;align-items:flex-end;border-bottom:2px solid #111;padding-bottom:10px}
 header img{height:58px}h1{font-size:23px;margin:0 0 3px}.sub{color:#555;font-size:12px}
 h2{font-size:15px;margin:22px 0 9px;break-after:avoid}
-.raster{display:grid;grid-template-columns:1fr 1fr;gap:9px}
-.karte{border:1px solid #999;border-radius:3px;padding:10px 12px;break-inside:avoid;display:flex;flex-direction:column;min-height:58px}
+
+.karte{border:1px solid #999;border-radius:3px;padding:6px 12px;margin-bottom:5px;break-inside:avoid;display:flex;justify-content:space-between;align-items:center;gap:16px}
 .name{font-weight:bold;font-size:12.5px;line-height:1.3}.ku{color:#555;font-size:11px;margin-top:2px}
-.auf{margin-top:auto;padding-top:7px;font-size:11px}
+.karte .name,.karte .ku{display:inline}.karte .ku{margin-left:8px}.auf{flex:none;font-size:11px}
 .projekt{border:1px solid #999;border-radius:3px;margin:0 0 11px;box-decoration-break:clone;-webkit-box-decoration-break:clone;padding-bottom:3px}
 .zus{break-inside:avoid}
 .ph{background:#ededed;padding:8px 12px}
@@ -129,10 +129,10 @@ def uebersicht_html(projects, todos, heute):
     teile = []
     for titel, ps in gruppiere(projects, todos, MAIL_GRUPPEN):
         karten = "".join(
-            f'<div class="karte">{projektkopf(p)}'
+            f'<div class="karte"><div>{projektkopf(p)}</div>'
             + (f'<div class="auf">{mz(len(a), "offene Aufgabe", "offene Aufgaben")}</div>' if a else "")
             + "</div>" for p, a in ps)
-        teile.append(f'<h2>{titel} ({len(ps)})</h2><div class="raster">{karten}</div>')
+        teile.append(f'<h2>{titel} ({len(ps)})</h2>{karten}')
     return pdf_seite("Projekte und Angebote", "", heute, "".join(teile))
 
 
