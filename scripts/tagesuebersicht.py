@@ -93,7 +93,7 @@ PDF_CSS = """
 body{font-family:Arial,Helvetica,sans-serif;color:#111;margin:0;font-size:12px;-webkit-print-color-adjust:exact}
 header{display:flex;justify-content:space-between;align-items:flex-end;border-bottom:2px solid #111;padding-bottom:10px}
 header img{height:58px}h1{font-size:23px;margin:0 0 3px}.sub{color:#555;font-size:12px}
-h2{font-size:15px;margin:22px 0 9px;display:flex;justify-content:space-between;break-after:avoid}h2 span{font-weight:normal;color:#555}
+h2{font-size:15px;margin:22px 0 9px;break-after:avoid}
 .raster{display:grid;grid-template-columns:1fr 1fr;gap:9px}
 .karte{border:1px solid #999;border-radius:3px;padding:10px 12px;break-inside:avoid;display:flex;flex-direction:column;min-height:58px}
 .name{font-weight:bold;font-size:12.5px;line-height:1.3}.ku{color:#555;font-size:11px;margin-top:2px}
@@ -132,7 +132,7 @@ def uebersicht_html(projects, todos, heute):
             f'<div class="karte">{projektkopf(p)}'
             + (f'<div class="auf">{mz(len(a), "offene Aufgabe", "offene Aufgaben")}</div>' if a else "")
             + "</div>" for p, a in ps)
-        teile.append(f'<h2>{titel}<span>{len(ps)}</span></h2><div class="raster">{karten}</div>')
+        teile.append(f'<h2>{titel} ({len(ps)})</h2><div class="raster">{karten}</div>')
     return pdf_seite("Projekte und Angebote", "", heute, "".join(teile))
 
 
@@ -143,7 +143,7 @@ def aufgaben_html(projects, todos, heute):
         ps = [(p, a) for p, a in ps if a]
         if not ps:
             continue
-        teile.append(f"<h2>{titel}<span>{mz(sum(len(a) for _, a in ps), 'Aufgabe', 'Aufgaben')}</span></h2>")
+        teile.append(f"<h2>{titel} ({mz(sum(len(a) for _, a in ps), 'Aufgabe', 'Aufgaben')})</h2>")
         for p, auf in ps:
             n_proj += 1
             n_auf += len(auf)
@@ -280,7 +280,7 @@ def selbsttest():
     assert "überfällig seit 02.01.2026" in seite and "bis 09.01.2026" in seite
     assert not any(w in seite for w in ("Erledigtes", "Archiviertes", "Ohne Projekt", "<Muster>"))
     h = uebersicht_html(ps, ts, heute)
-    assert "Montag, 5. Januar 2026" in h and "Laufende Projekte<span>1<" in h and "2 offene Aufgaben" in h
+    assert "Montag, 5. Januar 2026" in h and "Laufende Projekte (1)" in h and "2 offene Aufgaben" in h
     assert "Altes" not in h and "Fertig" not in h and "<Muster>" not in h
     z = mail_zahlen(ps, ts, n_auf)
     assert [n for _, n in z] == [1, 0, 1, 3] and "Angebote ausstehend: 0" in mail_text(z, heute)
