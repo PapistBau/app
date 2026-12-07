@@ -48,7 +48,9 @@ try {
   $tmp = Join-Path $env:TEMP ('pb_' + [guid]::NewGuid().ToString('N') + '.sql')
   [IO.File]::WriteAllText($tmp, $sql, (New-Object Text.UTF8Encoding($false)))
   $sql = $null
-  & $Cli db query --linked --project-ref bthbicznechsnnowkxjz -f $tmp *> $null
+  # ueber cmd starten: das Supabase-Programm schreibt Hinweise wie 'Initialising login role...' in den Fehlerkanal,
+  # die PowerShell 5.1 sonst als Fehler wertet
+  & cmd.exe /c "`"$Cli`" db query --linked --project-ref bthbicznechsnnowkxjz -f `"$tmp`" >nul 2>&1"
   if ($LASTEXITCODE -ne 0) { throw 'Speichern in der Datenbank hat nicht geklappt (Supabase-Programm angemeldet?).' }
   Meldung 'Schluessel geprueft und gespeichert. Die Zeitschaltuhr verschickt die Uebersicht jetzt jeden Morgen um 5:00 Uhr.'
 } catch {
