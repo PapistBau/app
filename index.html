@@ -985,6 +985,8 @@ header{background:var(--surface);border-bottom:1px solid var(--border);height:56
       <button class="btn btn-primary" onclick="openTodoModal(null)">＋ Neue Aufgabe</button>
     </div>
   </div>
+  <input class="fi" id="todo-suche" type="search" placeholder="🔍 Projekt, Kunde, Ort oder Aufgabe suchen …" autocomplete="off"
+    oninput="todoSuche=this.value;renderProjTodos()" style="margin-bottom:10px">
   <div class="fbar" style="margin-bottom:10px;flex-wrap:wrap">
     <select class="fs finput" id="todo-proj-filter" onchange="renderProjTodos()" style="max-width:260px">
       <option value="">Alle Projekte</option>
@@ -3825,6 +3827,7 @@ function doBeauftragen(){
 // ════════════════════════════════════
 let todoStatusFilter = 'alle';
 let todoProjTypFilter = 'alle';
+let todoSuche = '';   // Suchtext (Wunsch Andy 09.12.): Projekt/Kunde/Ort → alle Aufgaben des Projekts, sonst nur passende Aufgaben
 
 function setTodoFilter(val, btn){
   todoStatusFilter = val;
@@ -3869,6 +3872,15 @@ function renderProjTodos(){
   if(todoStatusFilter==='erledigt') filtered = filtered.filter(t=>t.done);
   if(todoStatusFilter==='hoch')     filtered = filtered.filter(t=>t.prio==='hoch'&&!t.done);
   if(todoStatusFilter==='faellig')  filtered = filtered.filter(t=>!t.done&&t.due&&t.due<today());
+  const suchWorte = psuNorm(todoSuche).split(/\s+/).filter(Boolean);
+  if(suchWorte.length){
+    const projText = {};
+    activeProjects.forEach(p=>{ projText[String(p.id)] = psuNorm([p.name,p.kunde,p.ort].filter(Boolean).join(' ')); });
+    filtered = filtered.filter(t=>{
+      const text = (projText[String(t.projId)]||'') + ' ' + psuNorm([t.text,t.notiz].filter(Boolean).join(' '));
+      return suchWorte.every(w=>text.includes(w));
+    });
+  }
 
   // Nach Projekt gruppieren
   const byProj = {};
@@ -3881,7 +3893,7 @@ function renderProjTodos(){
   if(!filtered.length){
     c.innerHTML=`<div style="text-align:center;padding:40px;color:var(--t2)">
       <div style="font-size:40px;margin-bottom:12px">✅</div>
-      <div>Keine Aufgaben gefunden</div>
+      <div>Keine Aufgaben gefunden${suchWorte.length?' für „'+esc(todoSuche.trim())+'“':''}</div>
     </div>`;
     return;
   }
