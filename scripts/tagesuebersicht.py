@@ -1,7 +1,7 @@
 """
-Tägliche Übersicht per Mail: kurze Mail mit den Zahlen, dazu zwei PDFs:
-„Projekte und Angebote“ (laufend, ausstehend, erstellt) und „Offene Projektaufgaben“.
-Liest nur (Tabellen projects, todos) und ändert nichts. Archivierte Projekte und erledigte Aufgaben bleiben außen vor – wie in der App.
+Tägliche Übersicht per Mail: kurze Mail mit den Zahlen, dazu drei PDFs:
+„Projekte und Angebote“ (laufend, ausstehend, erstellt), „Offene Projektaufgaben“ und „To-dos“ (allgemeine To-do-Liste).
+Liest nur (Tabellen projects, todos, allgtodos, kategorien) und ändert nichts. Archivierte Projekte und erledigte Aufgaben bleiben außen vor – wie in der App.
 
 Läuft als GitHub-Ablauf (.github/workflows/tagesuebersicht.yml). Zugangsdaten nur aus Umgebungsvariablen (GitHub Secrets).
 WICHTIG: Repository und Protokolle sind öffentlich → dieses Skript gibt NUR Zahlen aus, nie Namen oder Fehlertexte mit Inhalt.
@@ -58,6 +58,26 @@ def mz(n, eins, viele):
 
 
 # ── Auswahl (gleiche Regeln wie in der App) ──
+
+def todo_gruppen(allg, kategorien):
+    """Allgemeine To-dos je Kategorie → [(Kategorie, [offene To-dos])].
+    Kategorien mit TODAY/Heute zuerst, dann in der Reihenfolge des Anlegens; To-dos ohne gültige Kategorie
+    (deren Kategorie gelöscht wurde – in der App unsichtbar) kommen ans Ende."""
+    kats = sorted(kategorien, key=lambda k: (not re.search(r"today|heute", str(k.get("name") or ""), re.I), int(k.get("id") or 0)))
+    ids = {str(k.get("id")) for k in kats}
+    out = [(str(k.get("name") or "").strip() or "Ohne Namen", offen_sortiert(t for t in allg if str(t.get("katId")) == str(k.get("id"))))
+           for k in kats]
+    out.append(("Ohne Kategorie – in der App nicht sichtbar", offen_sortiert(t for t in allg if str(t.get("katId")) not in ids)))
+    return [(k, a) for k, a in out if a]
+
+
+def todos_html(allg, kategorien, heute):
+    """PDF 3: allgemeine To-dos → (HTML, Anzahl)"""
+    gruppen = todo_gruppen(allg, kategorien)
+    n = sum(len(a) for _, a in gruppen)
+    inhalt = "".join(kasten(f'<div class="name">{e(k)} ({len(a)})</div>', a, heute) for k, a in gruppen)
+    return pdf_seite("To-dos", mz(n, "offenes To-do", "offene To-dos"), heute, inhalt), n
+
 
 def gruppiere(projects, todos, gruppen):
     """→ [(Überschrift, [(Projekt, [offene Aufgaben])])]"""
@@ -136,6 +156,30 @@ def uebersicht_html(projects, todos, heute):
     return pdf_seite("Projekte und Angebote", "", heute, "".join(teile))
 
 
+def offen_sortiert(liste):
+    return sorted((t for t in liste if not t.get("done")), key=lambda t: (PRIO.get(t.get("prio"), 1), t.get("due") or "9999"))
+
+
+def kasten(kopf, auf, heute):
+    """Ein Kasten mit Kopfzeile und Aufgaben. Kurze Kästen bleiben auf einer Seite,
+    bei langen steht der Kopf nie allein am Seitenende."""
+    zeilen, laenge = [], 0
+    for t in auf:
+        zusatz = ' <span class="r">dringend</span>' if t.get("prio") == "hoch" else ""
+        if t.get("due"):
+            spaet = t["due"] < heute.isoformat()
+            zusatz += f' <span class="{"r" if spaet else "d"}">{"überfällig seit" if spaet else "bis"} {e(tag(t["due"]))}</span>'
+        notiz = str(t.get("notiz") or "").strip()
+        laenge += 2 + notiz.count(chr(10))
+        if notiz:
+            notiz = f'<div class="z{" lang" if notiz.count(chr(10)) >= 12 else ""}">{e(notiz)}</div>'
+        zeilen.append(f'<div class="t"><div class="b"></div><div class="x"><div class="tt">{e(t.get("text"))}{zusatz}</div>{notiz}</div></div>')
+    kopf = f'<div class="ph">{kopf}</div>'
+    if laenge <= 30:
+        return f'<div class="projekt zus">{kopf}{"".join(zeilen)}</div>'
+    return f'<div class="projekt"><div class="zus">{kopf}{zeilen[0]}</div>{"".join(zeilen[1:])}</div>'
+
+
 def aufgaben_html(projects, todos, heute):
     """PDF 2: alle offenen Aufgaben je Projekt → (HTML, Anzahl Aufgaben, Anzahl Projekte)"""
     teile, n_auf, n_proj = [], 0, 0
@@ -147,31 +191,15 @@ def aufgaben_html(projects, todos, heute):
         for p, auf in ps:
             n_proj += 1
             n_auf += len(auf)
-            zeilen, laenge = [], 0
-            for t in auf:
-                zusatz = ' <span class="r">dringend</span>' if t.get("prio") == "hoch" else ""
-                if t.get("due"):
-                    spaet = t["due"] < heute.isoformat()
-                    zusatz += f' <span class="{"r" if spaet else "d"}">{"überfällig seit" if spaet else "bis"} {e(tag(t["due"]))}</span>'
-                notiz = str(t.get("notiz") or "").strip()
-                if notiz:
-                    notiz = f'<div class="z{" lang" if notiz.count(chr(10)) >= 12 else ""}">{e(notiz)}</div>'
-                laenge += 2 + notiz.count(chr(10))
-                zeilen.append(f'<div class="t"><div class="b"></div><div class="x"><div class="tt">{e(t.get("text"))}{zusatz}</div>{notiz}</div></div>')
-            # Kurze Projekte bleiben ganz auf einer Seite; bei langen steht der Name nie allein am Seitenende
-            kopf = f'<div class="ph">{projektkopf(p)}</div>'
-            if laenge <= 30:
-                teile.append(f'<div class="projekt zus">{kopf}{"".join(zeilen)}</div>')
-            else:
-                teile.append(f'<div class="projekt"><div class="zus">{kopf}{zeilen[0]}</div>{"".join(zeilen[1:])}</div>')
+            teile.append(kasten(projektkopf(p), auf, heute))
     unten = f'{mz(n_auf, "Aufgabe", "Aufgaben")} in {mz(n_proj, "Projekt", "Projekten")}'
     return pdf_seite("Offene Projektaufgaben", unten, heute, "".join(teile)), n_auf, n_proj
 
 
 # ── Mail: nur die Zahlen, alles Weitere steht in den PDFs ──
 
-def mail_zahlen(projects, todos, n_auf):
-    return [(titel, len(ps)) for titel, ps in gruppiere(projects, todos, MAIL_GRUPPEN)] + [("Offene Projektaufgaben", n_auf)]
+def mail_zahlen(projects, todos, n_auf, n_todo):
+    return [(titel, len(ps)) for titel, ps in gruppiere(projects, todos, MAIL_GRUPPEN)] + [("Offene Projektaufgaben", n_auf), ("Offene To-dos", n_todo)]
 
 
 def mail_html(zahlen, heute, logo_cid):
@@ -206,6 +234,14 @@ def als_pdf(seite):
         subprocess.run([browser, "--headless=new", "--disable-gpu", "--no-sandbox", "--no-first-run", "--no-pdf-header-footer",
                         f"--user-data-dir={pathlib.Path(d, 'profil')}", f"--print-to-pdf={ziel}", quelle.as_uri()],
                        check=True, timeout=120, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        # Neuere Edge-Fassungen kehren zurück, bevor das PDF fertig geschrieben ist → kurz warten, bis die Datei steht
+        groesse, ende = -1, time.monotonic() + 60
+        while time.monotonic() < ende:
+            jetzt = ziel.stat().st_size if ziel.exists() else -1
+            if jetzt > 0 and jetzt == groesse:
+                break
+            groesse = jetzt
+            time.sleep(1)
         pdf = ziel.read_bytes()
     if not pdf.startswith(b"%PDF"):
         raise RuntimeError("PDF ist ungültig")
@@ -238,7 +274,7 @@ def lade(tabelle):
             return zeilen
 
 
-def baue_mail(projects, todos, heute, von, an):
+def baue_mail(projects, todos, allg, kategorien, heute, von, an):
     seite, n_auf, _ = aufgaben_html(projects, todos, heute)
     m = email.message.EmailMessage()
     m["Subject"] = f"Übersicht Projekte und Angebote {heute:%d.%m.%Y}"
@@ -246,7 +282,8 @@ def baue_mail(projects, todos, heute, von, an):
     m["To"] = an
     m["Date"] = email.utils.localtime()
     m["Message-ID"] = email.utils.make_msgid(domain=von.split("@")[-1])
-    zahlen = mail_zahlen(projects, todos, n_auf)
+    todo_seite, n_todo = todos_html(allg, kategorien, heute)
+    zahlen = mail_zahlen(projects, todos, n_auf, n_todo)
     cid = email.utils.make_msgid(domain=von.split("@")[-1])
     m.set_content(mail_text(zahlen, heute))
     m.add_alternative(mail_html(zahlen, heute, cid[1:-1]), subtype="html")
@@ -254,6 +291,8 @@ def baue_mail(projects, todos, heute, von, an):
     anhaenge = [("Projekte_und_Angebote", uebersicht_html(projects, todos, heute))]
     if n_auf:
         anhaenge.append(("Projektaufgaben", seite))
+    if n_todo:
+        anhaenge.append(("ToDos", todo_seite))
     for name, inhalt in anhaenge:
         m.add_attachment(als_pdf(inhalt), maintype="application", subtype="pdf", filename=f"{name}_{heute:%Y-%m-%d}.pdf")
     return m, n_auf
@@ -282,8 +321,14 @@ def selbsttest():
     h = uebersicht_html(ps, ts, heute)
     assert "Montag, 5. Januar 2026" in h and "Laufende Projekte (1)" in h and "2 offene Aufgaben" in h
     assert "Altes" not in h and "Fertig" not in h and "<Muster>" not in h
-    z = mail_zahlen(ps, ts, n_auf)
-    assert [n for _, n in z] == [1, 0, 1, 3] and "Angebote ausstehend: 0" in mail_text(z, heute)
+    ks = [{"id": 5, "name": "Werbung"}, {"id": 9, "name": "TODAY"}, {"id": 7, "name": "Leer"}]
+    al = [{"katId": 5, "text": "Flyer"}, {"katId": "9", "text": "Anrufen", "prio": "hoch"}, {"katId": 9, "text": "Alt", "done": True},
+          {"katId": 1, "text": "Verwaist"}]
+    th, n_todo = todos_html(al, ks, heute)
+    assert n_todo == 3 and th.index("TODAY (1)") < th.index("Werbung (1)") < th.index("Ohne Kategorie")
+    assert "Alt" not in th and "Leer" not in th and "Verwaist" in th
+    z = mail_zahlen(ps, ts, n_auf, n_todo)
+    assert [n for _, n in z] == [1, 0, 1, 3, 3] and "Angebote ausstehend: 0" in mail_text(z, heute)
     assert unterzeile(ps[0]) == "Testort"
     print("Selbsttest ok")
 
@@ -301,12 +346,14 @@ def main():
         with open(a.daten, encoding="utf-8") as f:
             d = json.load(f)
         projects, todos = d["projects"], d["todos"]
+        allg, kategorien = d.get("allgtodos", []), d.get("kategorien", [])
     else:
         projects, todos = lade("projects"), lade("todos")
+        allg, kategorien = lade("allgtodos"), lade("kategorien")
     if not projects:
         raise RuntimeError("Keine Projekte geladen")   # lieber Fehler als eine leere Übersicht
     if a.ausgabe:
-        m, n = baue_mail(projects, todos, heute, "test@example.com", "test@example.com")
+        m, n = baue_mail(projects, todos, allg, kategorien, heute, "test@example.com", "test@example.com")
         ziel = pathlib.Path(a.ausgabe)
         ziel.mkdir(parents=True, exist_ok=True)
         logo = "data:image/png;base64," + base64.b64encode(LOGO.read_bytes()).decode()
@@ -315,9 +362,9 @@ def main():
             (ziel / teil.get_filename()).write_bytes(teil.get_content())
         print(f"Dateien geschrieben, {n} offene Aufgaben, nichts verschickt")
         return
-    m, n = baue_mail(projects, todos, heute, os.environ["IMAP_USER"], os.environ["MAIL_AN"])
+    m, n = baue_mail(projects, todos, allg, kategorien, heute, os.environ["IMAP_USER"], os.environ["MAIL_AN"])
     sende(m)
-    print(f"Verschickt: {len(projects)} Projekte gelesen, {n} offene Aufgaben")
+    print(f"Verschickt: {len(projects)} Projekte gelesen, {n} offene Aufgaben, {len(allg)} To-dos gelesen")
 
 
 if __name__ == "__main__":
