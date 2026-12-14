@@ -38,7 +38,7 @@ TAGE = ["Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "S
 # (Typ in der App, Überschrift) – Reihenfolge = Reihenfolge in Mail und PDFs
 MAIL_GRUPPEN = [("laufend", "Laufende Projekte"), ("angebot-offen", "Angebote ausstehend"), ("angebot", "Angebote erstellt")]
 PDF_GRUPPEN = MAIL_GRUPPEN + [("anfrage", "Anfragen"), ("abgeschlossen", "Abgeschlossene Projekte")]
-PRIO = {"hoch": 0, "mittel": 1, "niedrig": 2}
+
 
 
 def e(wert):
@@ -85,8 +85,8 @@ def gruppiere(projects, todos, gruppen):
     for t in todos:
         if t.get("projId") and not t.get("done"):
             offen.setdefault(str(t["projId"]), []).append(t)
-    for liste in offen.values():
-        liste.sort(key=lambda t: (PRIO.get(t.get("prio"), 1), t.get("due") or "9999"))
+    for k in offen:
+        offen[k] = offen_sortiert(offen[k])
     out = []
     for typ, titel in gruppen:
         ps = [p for p in projects if p.get("typ") == typ and not p.get("archiviert")]
@@ -157,7 +157,8 @@ def uebersicht_html(projects, todos, heute):
 
 
 def offen_sortiert(liste):
-    return sorted((t for t in liste if not t.get("done")), key=lambda t: (PRIO.get(t.get("prio"), 1), t.get("due") or "9999"))
+    """Offene Einträge wie in der App: zuletzt geändert oben (Reihenfolge der geladenen Liste), nur „dringend“ davor."""
+    return sorted((t for t in liste if not t.get("done")), key=lambda t: t.get("prio") != "hoch")
 
 
 def kasten(kopf, auf, heute):
@@ -263,10 +264,11 @@ def hole_json(req, pausen=(5, 20, 60)):
 
 
 def lade(tabelle):
+    """Lädt wie die App (zuletzt geändert zuerst) – die Reihenfolge der Aufgaben in den PDFs entspricht so der App."""
     key = os.environ["SUPABASE_SERVICE_KEY"]
     zeilen = []
     while True:
-        req = urllib.request.Request(f"{SB_URL}/rest/v1/{tabelle}?select=data&order=id&offset={len(zeilen)}&limit=1000",
+        req = urllib.request.Request(f"{SB_URL}/rest/v1/{tabelle}?select=data&order=updated_at.desc,id.asc&offset={len(zeilen)}&limit=1000",
                                      headers={"apikey": key, "Authorization": "Bearer " + key})
         seite = hole_json(req)
         zeilen += [z["data"] for z in seite]
@@ -316,6 +318,9 @@ def selbsttest():
     seite, n_auf, n_proj = aufgaben_html(ps, ts, heute)
     assert (n_auf, n_proj) == (3, 2)
     assert seite.index("Eilig") < seite.index("Später") < seite.index("Rest")
+    neu = [{"projId": 1, "text": "Neu geändert"}, {"projId": 1, "text": "Älter"}, {"projId": 1, "text": "Wichtig", "prio": "hoch"}]
+    s2, _, _ = aufgaben_html(ps, neu, heute)
+    assert s2.index("Wichtig") < s2.index("Neu geändert") < s2.index("Älter")
     assert "überfällig seit 02.01.2026" in seite and "bis 09.01.2026" in seite
     assert not any(w in seite for w in ("Erledigtes", "Archiviertes", "Ohne Projekt", "<Muster>"))
     h = uebersicht_html(ps, ts, heute)
