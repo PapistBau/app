@@ -83,8 +83,9 @@ def jetzt():
 
 
 def pg_eq(wert):
-    """Filter 'gleich' für PostgREST, sicher auch bei Kommas/Klammern/Anführungszeichen im Wert."""
-    return "eq." + urllib.parse.quote('"' + wert.replace("\\", "\\\\").replace('"', '\\"') + '"', safe="")
+    """Filter 'gleich' für PostgREST. Wert OHNE Anführungszeichen (eq. vergleicht sie sonst wörtlich mit),
+    vollständig URL-kodiert, damit Kommas/Klammern/Leerzeichen/& im Wert nichts kaputt machen."""
+    return "eq." + urllib.parse.quote(wert, safe="")
 
 
 def sb_download_pdf(path):
@@ -971,7 +972,8 @@ def selbsttest():
 
     pfad = storage_pfad("<test@beispiel.de>", 1, "Rechnung Müller & Söhne (Kopie).pdf")
     assert re.fullmatch(r"[0-9a-f]{20}/1-[A-Za-z0-9._-]+", pfad), pfad
-    assert pg_eq('a,b "c"') == "eq." + urllib.parse.quote('"a,b \\"c\\""', safe="")
+    assert pg_eq('a,b "c"') == "eq.a%2Cb%20%22c%22"
+    assert pg_eq("x999 Muster Straße 8") == "eq.x999%20Muster%20Stra%C3%9Fe%208"
 
     ordner = rechnungs_ordner([
         ("INBOX", ["INBOX"], "\\HasChildren"),
