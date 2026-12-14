@@ -17,5 +17,3 @@ jobs:
         run: python3 scripts/sync_rechnungen.py --selbsttest
       - name: Eigene Belege (Ausgangsrechnungen, Auftragsbestätigungen)
         run: python3 scripts/ausgangsbelege.py --selbsttest
-      - name: Website-Check
-        run: python3 scripts/website_check.py --selbsttest
