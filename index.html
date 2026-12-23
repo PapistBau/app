@@ -3110,6 +3110,12 @@ async function openBelegPdf(idOderPfad){
   }
 }
 
+// Knöpfe zum Prüfen eines unsicher gelesenen Belegs (oben in „Bitte prüfen“ und in der Zuordnungsliste)
+function abPruefKnoepfe(b){
+  return `${b.netto!=null||(b.belegart==='storno'&&b.bezug_nummer)?`<button class="btn btn-primary btn-sm" onclick="bestaetigeAusgang(${b.id})">✓ Stimmt</button>`:''}
+          <button class="btn btn-ghost btn-sm" onclick="openAusgangModal(${b.id})">✏ Korrigieren</button>`;
+}
+
 // Zuordnen: ein Beleg der Gruppe mit PDF-Knopf, damit Andy vor dem ✓ nachsehen kann
 function abBelegZeile(b){
   const sub=[b.datum?fmt(b.datum):'ohne Datum'];
@@ -3121,7 +3127,7 @@ function abBelegZeile(b){
     <div class="ab-bel-text"><b>${esc(b.nummer||'–')}</b> · ${AB_ART[b.belegart]||'Beleg'}<div class="ab-sub">${sub.join(' · ')}</div></div>
     <div class="ab-bel-betrag">${b.netto!=null?eur2(b.netto):'–'}</div>
     <button class="btn btn-blue btn-sm" onclick="openBelegPdf(${b.id})" title="PDF öffnen">📄</button>
-  </div>`;
+  </div>${b.status==='neu'&&b.betrag_status==='pruefen'?`<div class="ab-aktion" style="margin:0 0 8px">${abPruefKnoepfe(b)}</div>`:''}`;
 }
 
 // Zuordnen: Eckdaten des gewählten Projekts zum Vergleich mit den Belegen
@@ -3182,7 +3188,28 @@ function renderAusgangsbelege(){
   const zuletzt=ausgangsBelege.reduce((m,b)=>b.ausgelesen_am&&b.ausgelesen_am>m?b.ausgelesen_am:m,'');
   const nOffen=liste.filter(g=>status(g)==='offen').length;
 
-  el.innerHTML=`<div class="ctrl-section">
+  // aufgeklappte „Belege ansehen“ nach dem Neuzeichnen wieder öffnen
+  const offeneGruppen=[...el.querySelectorAll('details.ab-belege[open]')].map(d=>d.dataset.gruppe);
+  el.innerHTML=`${pruefen.length?`<div class="ctrl-section" style="margin-bottom:16px">
+    <div class="ctrl-section-title"><span>⚠</span> Bitte prüfen (${pruefen.length})</div>
+    <div style="font-size:13px;color:var(--t2);margin-bottom:12px;line-height:1.6">
+      Nicht sicher gelesen, z. B. reine Bild-PDFs (Texterkennung), mehrere Fassungen im Ordner oder ein Storno ohne genannte Rechnungsnummer.
+      ✓ übernimmt den Vorschlag, ✏ zum Korrigieren. Zählt erst danach.
+    </div>
+    ${pruefen.map(b=>`<div class="ab-zeile">
+        <div class="ab-kopf">
+          <div style="min-width:0"><b>${esc(b.nummer||'–')}</b> · ${AB_ART[b.belegart]||'Beleg'}
+            <div class="ab-sub">${esc(abOrdnerKurz(b.ordner))}${b.belegart==='schluss'&&b.rest_netto!=null?` · Gesamt netto, Rest ${eur2(b.rest_netto)}`:''}${zugeordnet.has(b.gruppe)?'':' · noch keinem Projekt zugeordnet'}</div></div>
+          <div style="font-family:'Bebas Neue',sans-serif;font-size:20px;white-space:nowrap">${b.netto!=null?eur2(b.netto):'–'}</div>
+        </div>
+        <div style="font-size:12px;color:var(--orange);margin-top:4px">${esc(b.betrag_hinweis||'')}</div>
+        <div class="ab-aktion">
+          <button class="btn btn-blue btn-sm" onclick="openBelegPdf(${b.id})">📄 PDF</button>
+          ${abPruefKnoepfe(b)}
+        </div>
+      </div>`).join('')}
+  </div>`:''}
+  <div class="ctrl-section">
     <div class="ctrl-section-title"><span>📤</span> Eigene Belege – Kunde/Projekt zuordnen</div>
     <div style="font-size:13px;color:var(--t2);margin-bottom:12px;line-height:1.6">
       ${ausgangsBelege.length} Belege aus OneDrive${zuletzt?` · zuletzt ausgelesen ${new Date(zuletzt).toLocaleString('de-DE',{dateStyle:'short',timeStyle:'short'})}`:''}.
@@ -3201,7 +3228,7 @@ function renderAusgangsbelege(){
             <div class="ab-sub">${n} Beleg${n!==1?'e':''}${/^AuftragsNr/i.test(g.beispiel||'')?' · Auftragsbestätigung':''}${st==='offen'&&g.vorschlag_projekt_id?' · mit Vorschlag':''}</div></div>
           ${badge[st]}
         </div>
-        ${n?`<details class="ab-belege"><summary>Belege ansehen (${n})</summary>${belege.map(abBelegZeile).join('')}</details>`:''}
+        ${n?`<details class="ab-belege" data-gruppe="${esc(g.gruppe)}"><summary>Belege ansehen (${n})</summary>${belege.map(abBelegZeile).join('')}</details>`:''}
         <div style="margin-top:8px">${psuFeld('ag-sel-'+i,true)}</div>
         <div class="ab-aktion" style="margin-top:0">
           <select class="fs" id="ag-sel-${i}" onchange="document.getElementById('ag-info-${i}').innerHTML=abProjektInfo(this.value)">
@@ -3213,27 +3240,8 @@ function renderAusgangsbelege(){
         </div>
         <div class="ab-proj-info" id="ag-info-${i}">${abProjektInfo(vorwahl)}</div>
       </div>`;}).join('')}
-  </div>
-  <div class="ctrl-section" style="margin-top:16px">
-    <div class="ctrl-section-title"><span>⚠</span> Bitte prüfen (${pruefen.length})</div>
-    <div style="font-size:13px;color:var(--t2);margin-bottom:12px;line-height:1.6">
-      Nicht sicher gelesen, z. B. reine Bild-PDFs (Texterkennung), mehrere Fassungen im Ordner oder ein Storno ohne genannte Rechnungsnummer.
-      ✓ übernimmt den Vorschlag, ✏ zum Korrigieren. Zählt erst danach.
-    </div>
-    ${pruefen.length?pruefen.map(b=>`<div class="ab-zeile">
-        <div class="ab-kopf">
-          <div style="min-width:0"><b>${esc(b.nummer||'–')}</b> · ${AB_ART[b.belegart]||'Beleg'}
-            <div class="ab-sub">${esc(abOrdnerKurz(b.ordner))}${zugeordnet.has(b.gruppe)?'':' · noch keinem Projekt zugeordnet'}</div></div>
-          <div style="font-family:'Bebas Neue',sans-serif;font-size:20px;white-space:nowrap">${b.netto!=null?num(b.netto)+' €':'–'}</div>
-        </div>
-        <div style="font-size:12px;color:var(--orange);margin-top:4px">${esc(b.betrag_hinweis||'')}</div>
-        <div class="ab-aktion">
-          <button class="btn btn-blue btn-sm" onclick="openBelegPdf(${b.id})">📄 PDF</button>
-          ${b.netto!=null||(b.belegart==='storno'&&b.bezug_nummer)?`<button class="btn btn-primary btn-sm" onclick="bestaetigeAusgang(${b.id})">✓ Stimmt</button>`:''}
-          <button class="btn btn-ghost btn-sm" onclick="openAusgangModal(${b.id})">✏ Korrigieren</button>
-        </div>
-      </div>`).join(''):'<div class="cp-leer" style="padding-left:0">Nichts zu prüfen 👍</div>'}
   </div>`;
+  offeneGruppen.forEach(g=>{ const d=[...el.querySelectorAll('details.ab-belege')].find(x=>x.dataset.gruppe===g); if(d) d.open=true; });
   el._liste=liste;
 }
 
