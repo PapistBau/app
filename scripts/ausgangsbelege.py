@@ -364,23 +364,32 @@ def verrechne(rows):
         if text not in alt:
             r["betrag_hinweis"] = (alt + " · " if alt else "") + text
 
-    # 1) mehrere Fassungen derselben Nummer: lesbarer Text vor Texterkennung, dann die neueste Datei
+    # 1) mehrere Fassungen derselben Nummer (z. B. Abrechnungsgrundlage zum Prüfen, danach die endgültige Rechnung):
+    #    die neueste Datei zählt. Nennen mehrere denselben Betrag, davon die bestätigte bzw. lesbare.
     fassungen = {}
     for r in rows:
         if r.get("nummer"):
             fassungen.setdefault((r["quelle"], nr4(r["nummer"])), []).append(r)
     haupt = {}
     for k, liste in fassungen.items():
-        liste.sort(key=lambda x: (x.get("betrag_status") in GEPRUEFT, x.get("text_quelle") == "pdf",
-                                  x.get("datei_geaendert_am") or "", x["id"]))
-        h = liste[-1]
+        neueste = max(liste, key=lambda x: (x.get("datei_geaendert_am") or "", x["id"]))
+        gleich = [x for x in liste if x is neueste or (neueste.get("netto") is not None and x.get("netto") is not None
+                                                       and _ok(x["netto"], neueste["netto"]))]
+        h = max(gleich, key=lambda x: (x.get("betrag_status") in GEPRUEFT, x.get("text_quelle") == "pdf",
+                                       x.get("datei_geaendert_am") or "", x["id"]))
         haupt[k] = h
-        for alt in liste[:-1]:
-            setze(alt, status="ersetzt")
-        andere = {round(a["netto"], 2) for a in liste[:-1] if a.get("netto") is not None}
-        if h.get("netto") is not None and andere - {round(h["netto"], 2)} and h.get("betrag_status") == "sicher":
-            setze(h, betrag_status="pruefen")
-            hinweis_dazu(h, f"{len(liste)} Fassungen mit unterschiedlichem Betrag im Ordner – neueste genommen, bitte prüfen")
+        for alt in liste:
+            if alt is not h:
+                setze(alt, status="ersetzt")
+        # frühere Regel hat solche Fassungen auf „bitte prüfen“ gestellt – war das der einzige Grund, gilt der Betrag wieder
+        teile = [t for t in (h.get("betrag_hinweis") or "").split(" · ") if t]
+        rest = [t for t in teile if "Fassungen mit unterschiedlichem Betrag" not in t]
+        if len(rest) < len(teile) and h.get("betrag_status") == "pruefen":
+            setze(h, betrag_hinweis=" · ".join(rest) or None)
+            if h.get("netto") is not None and not any("prüfen" in t for t in rest):
+                setze(h, betrag_status="sicher")
+        if h.get("netto") is not None and any(a.get("netto") is not None and not _ok(a["netto"], h["netto"]) for a in liste):
+            hinweis_dazu(h, "ersetzt frühere Fassung mit anderem Betrag")
 
     def finde(nummer):
         return haupt.get(("rechnung", nr4(nummer))) if nummer else None
@@ -485,11 +494,18 @@ def nr_norm(s):
 def plane_rechnungen(belege, zuordnung, eintraege, geloescht, bezahlt_bis=None):
     """Reine Rechenfunktion. belege: alle aktiven Belege · zuordnung: gruppe → projekt_id (nur bestätigte) ·
     eintraege: id(str) → data der Tabelle rechnungen · geloescht: Menge gelöschter ids (deleted_ids).
-    Liefert (schreiben: {id: data}, verknuepfen: {beleg_id: rechnung_id})."""
+    Liefert (schreiben: {id: data}, verknuepfen: {beleg_id: rechnung_id}).
+    Ersetzt eine neue Fassung eine frühere, übernimmt sie deren Eintrag (kein zweiter Eintrag)."""
     schreiben, verknuepfen = {}, {}
     # von Andy gelöschte eigene Einträge zählen nicht als „schon erfasst“ (sonst bliebe die Rechnung unsichtbar)
     manuell = {nr_norm(d.get("nr")): i for i, d in eintraege.items()
                if i not in geloescht and d.get("quelle") != "beleg" and d.get("nr")}
+    vorgaenger = {}                            # Nummer → Eintrag, den eine inzwischen ersetzte Fassung angelegt hat
+    for b in belege:
+        i = str(b.get("rechnung_id") or "")
+        if (b.get("status") == "ersetzt" and b.get("quelle") == "rechnung" and nr4(b.get("nummer"))
+                and i in eintraege and i not in geloescht and eintraege[i].get("quelle") == "beleg"):
+            vorgaenger[nr4(b["nummer"])] = i
     for b in belege:
         if b.get("quelle") != "rechnung" or b.get("status") != "neu" or b.get("belegart") not in RECHNUNGSARTEN:
             continue
@@ -498,6 +514,11 @@ def plane_rechnungen(belege, zuordnung, eintraege, geloescht, bezahlt_bis=None):
             continue
         soll = eintrag_soll(b, pid)
         rid = b.get("rechnung_id")
+        if not rid and vorgaenger.get(nr4(b.get("nummer"))):
+            if b.get("betrag_status") not in ("sicher", "bestaetigt") or soll["betrag"] <= 0:
+                continue                       # endgültige Fassung erst prüfen; bis dahin bleibt der bisherige Eintrag
+            rid = vorgaenger[nr4(b["nummer"])]
+            verknuepfen[b["id"]] = rid
         if rid:
             d = eintraege.get(str(rid))
             if d is None or str(rid) in geloescht or d.get("quelle") != "beleg":
@@ -512,6 +533,8 @@ def plane_rechnungen(belege, zuordnung, eintraege, geloescht, bezahlt_bis=None):
                 neu["status"] = "storniert"
                 auto["storniert"] = True
             neu["_auto"] = auto
+            if d.get("belegId") != b["id"]:    # neue Fassung → deren PDF öffnen
+                neu["belegId"], neu["belegPfad"] = b["id"], b.get("storage_pfad")
             if neu != d:
                 schreiben[str(rid)] = neu
             continue
@@ -670,7 +693,7 @@ def gruppen_pflegen(stat):
 
 
 def rechnungen_pflegen(stat, bezahlt_bis=None, schreiben_erlaubt=True):
-    belege = [_zahlen(r) for r in sb_select_all("ausgangsbelege", BELEG_FELDER, "&status=eq.neu&order=id")]
+    belege = [_zahlen(r) for r in sb_select_all("ausgangsbelege", BELEG_FELDER, "&status=in.(neu,ersetzt)&order=id")]
     zuordnung = {g["gruppe"]: g["projekt_id"] for g in sb_select_all("ausgangs_gruppen", "gruppe,projekt_id,quelle")
                  if g["quelle"] == "manuell" and g["projekt_id"]}
     eintraege = {str(r["id"]): (r.get("data") or {}) for r in sb_select_all("rechnungen", "id,data")}
@@ -839,9 +862,23 @@ def selbsttest():
                   b(9, "storno", "4971-26", 500.0, betrag_status="bestaetigt", bezug_nummer="4970-26",
                     betrag_hinweis="storniert vermutlich Rechnung 4970-26 (gleicher Betrag) – bitte bestätigen")])
     assert e[8]["storniert_durch"] == "4971-26", e
-    # D) drei Fassungen derselben Nummer, unterschiedliche Beträge → neueste zählt, „bitte prüfen“
+    # D) drei Fassungen derselben Nummer, unterschiedliche Beträge → die neueste (endgültige) zählt
     e = anwenden([b(10, "rechnung", "4960-26", 900.0), b(11, "rechnung", "4960-26", 950.0), b(12, "rechnung", "4960-26", 980.0)])
-    assert e[10]["status"] == e[11]["status"] == "ersetzt" and e[12]["status"] == "neu" and e[12]["betrag_status"] == "pruefen", e
+    assert e[10]["status"] == e[11]["status"] == "ersetzt" and e[12]["status"] == "neu" and e[12]["betrag_status"] == "sicher", e
+    assert "ersetzt frühere Fassung" in e[12]["betrag_hinweis"], e
+    # D2) vorläufige Fassung war schon bestätigt → endgültige mit anderem Betrag zählt trotzdem
+    e = anwenden([b(10, "rechnung", "4960-26", 900.0, betrag_status="bestaetigt"), b(11, "rechnung", "4960-26", 950.0)])
+    assert e[10]["status"] == "ersetzt" and (e[11]["status"], e[11]["betrag_status"], e[11]["netto"]) == ("neu", "sicher", 950.0), e
+    # D3) neuere Fassung nur ein Scan mit gleichem Betrag → lesbare bleibt; mit anderem Betrag → Scan zählt nach Prüfung
+    scan = dict(betrag_status="pruefen", text_quelle="ocr", betrag_hinweis="per Texterkennung gelesen – bitte prüfen")
+    e = anwenden([b(10, "rechnung", "4960-26", 900.0), b(11, "rechnung", "4960-26", 900.0, **scan)])
+    assert e[10]["status"] == "neu" and e[11]["status"] == "ersetzt", e
+    e = anwenden([b(10, "rechnung", "4960-26", 900.0), b(11, "rechnung", "4960-26", 950.0, **scan)])
+    assert e[10]["status"] == "ersetzt" and (e[11]["status"], e[11]["betrag_status"]) == ("neu", "pruefen"), e
+    # D4) nach alter Regel auf „bitte prüfen“ gestellt → gilt wieder
+    e = anwenden([b(10, "rechnung", "4960-26", 900.0), b(11, "rechnung", "4960-26", 950.0, betrag_status="pruefen",
+                  betrag_hinweis="§13b (ohne MwSt) · 2 Fassungen mit unterschiedlichem Betrag im Ordner – neueste genommen, bitte prüfen")])
+    assert e[11]["betrag_status"] == "sicher" and "Fassungen mit" not in e[11]["betrag_hinweis"], e
     # E) von Andy bestätigter Betrag bleibt, auch wenn die Schlussrechnung etwas anderes nennt
     e = anwenden([b(13, "abschlag", "4950-26", 999.0, betrag_status="bestaetigt"),
                   b(14, "schluss", "4951-26", 2000.0, abzuege=[{"nummer": "4950-26", "netto": 1000.0, "mwst": 0, "brutto": 0}])])
@@ -879,6 +916,20 @@ def selbsttest():
     assert s[rid]["betrag"] == 400.0 and s[rid]["netto"] == 310.0 and s[rid]["status"] == "storniert", s
     s2, _ = plane_rechnungen([neu_b], {"h": 5}, {rid: dict(s[rid], status="offen")}, set())
     assert rid not in s2 or s2[rid]["status"] == "offen", s2     # Andy hat „storniert“ zurückgenommen → bleibt so
+
+    # endgültige Rechnung ersetzt die Abrechnungsgrundlage → gleicher Eintrag, neuer Betrag, kein zweiter
+    v1 = dict(belege[2], status="ersetzt", rechnung_id=rid)
+    v2 = dict(belege[2], id=17, netto=280.0, brutto=333.2, rest_netto=280.0, rest_brutto=333.2, storage_pfad="rechnung/v2.pdf")
+    alt = dict(plane_rechnungen([belege[2]], {"h": 5}, {}, set())[0][rid], status="bezahlt")
+    s, v = plane_rechnungen([v1, v2], {"h": 5}, {rid: alt}, set())
+    assert set(s) == {rid} and v == {17: rid}, (s, v)
+    assert (s[rid]["betrag"], s[rid]["netto"], s[rid]["status"], s[rid]["belegId"], s[rid]["belegPfad"]) == (333.2, 280.0, "bezahlt", 17, "rechnung/v2.pdf"), s
+    s2, v = plane_rechnungen([v1, dict(v2, rechnung_id=rid)], {"h": 5}, {rid: s[rid]}, set())
+    assert s2 == {} and v == {}, (s2, v)       # zweiter Lauf ändert nichts mehr
+    # endgültige noch ungeprüft → bisheriger Eintrag bleibt; vorläufigen Eintrag gelöscht → endgültige wird neu angelegt
+    assert plane_rechnungen([v1, dict(v2, betrag_status="pruefen")], {"h": 5}, {rid: alt}, set()) == ({}, {})
+    s, v = plane_rechnungen([v1, v2], {"h": 5}, {rid: alt}, {rid})
+    assert set(s) == {str(ID_BASIS + 17)}, s
 
     print("Selbsttest Belege OK")
     return 0
