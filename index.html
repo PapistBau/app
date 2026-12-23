@@ -1125,6 +1125,9 @@ header{background:var(--surface);border-bottom:1px solid var(--border);height:56
     <div class="fg"><label class="fl">Netto (€) *</label><input type="number" class="fi" id="erb-netto" step="0.01"></div>
     <div class="fg"><label class="fl">Brutto (€)</label><input type="number" class="fi" id="erb-brutto" step="0.01" placeholder="optional"></div>
   </div>
+  <label style="display:flex;align-items:center;gap:10px;font-size:14px;margin-bottom:14px;cursor:pointer">
+    <input type="checkbox" id="erb-gut" style="width:20px;height:20px;flex:none"> Gutschrift – wird von den Kosten abgezogen
+  </label>
   <div class="fg"><label class="fl">Rechnungs-Nr.</label><input class="fi" id="erb-nr" placeholder="optional"></div>
   <div class="mfooter">
     <button class="btn btn-blue" id="erb-pdf-btn" onclick="openEingangsPdf(Number(document.getElementById('erb-id').value))">📄 PDF ansehen</button>
@@ -2325,7 +2328,7 @@ function renderControlling(){
     const matNetto=pMat.reduce((a,m)=>a+m.netto,0);
     const pER=erByProj[String(p.id)]||[];
     // Nur gesicherte Beträge zählen (automatisch stimmig, von Andy bestätigt oder von Hand erfasst)
-    const erNetto=pER.filter(erZaehlt).reduce((a,r)=>a+(Number(r.betrag_netto)||0),0);
+    const erNetto=pER.filter(erZaehlt).reduce((a,r)=>a+(erWert(r)||0),0);
     const erOhneBetrag=pER.filter(r=>!erNurInfo(r)&&!erZaehlt(r)).length;
     const auf=auftragsInfo(p);
     const auftragsNetto=auf.netto||0;
@@ -2759,6 +2762,9 @@ function rechnungsfaehigeProjekte(){
 // Zählt ein Betrag im Deckungsbeitrag? Nur wenn gesichert (siehe db/008_betraege.sql)
 const erNurInfo = r => r.status==='doppelt' || r.status==='abgeloest';   // sichtbar, zählt nicht
 const erZaehlt = r => !erNurInfo(r) && r.betrag_netto!=null && ['sicher','bestaetigt','manuell'].includes(r.betrag_status);
+// Gutschriften mindern die Kosten: in der Datenbank steht der Betrag wie im PDF, gerechnet und angezeigt wird mit Minus (Andy 23.12.)
+const erGutschrift = r => r.rechnungsart==='gutschrift';
+const erWert = r => r.betrag_netto==null ? null : erGutschrift(r) ? -Math.abs(Number(r.betrag_netto)) : Number(r.betrag_netto);
 const eur2 = n => Number(n).toLocaleString('de-DE',{minimumFractionDigits:2,maximumFractionDigits:2})+' €';
 
 async function speichereBetrag(id, felder){
@@ -2784,8 +2790,10 @@ function openBetragModal(id){
   document.getElementById('erb-id').value=id;
   document.getElementById('erb-info').textContent=`${absenderName(r.absender)} · ${r.dateiname}`;
   document.getElementById('erb-hinweis').textContent=r.betrag_hinweis?('Hinweis beim Auslesen: '+r.betrag_hinweis):'';
-  document.getElementById('erb-netto').value=r.betrag_netto!=null?r.betrag_netto:'';
-  document.getElementById('erb-brutto').value=r.betrag_brutto!=null?r.betrag_brutto:'';
+  const gut=erGutschrift(r), wert=v=>v==null?'':gut?Math.abs(v):v;
+  document.getElementById('erb-gut').checked=gut;
+  document.getElementById('erb-netto').value=wert(r.betrag_netto);
+  document.getElementById('erb-brutto').value=wert(r.betrag_brutto);
   document.getElementById('erb-nr').value=r.rechnungsnummer||'';
   document.getElementById('erb-pdf-btn').style.display=r.storage_pfad?'':'none';
   document.getElementById('modal-er-betrag').style.display='flex';
@@ -2802,6 +2810,12 @@ async function saveBetragModal(){
     betrag_brutto:brutto==null||isNaN(brutto)?null:Math.round(brutto*100)/100,
     rechnungsnummer:document.getElementById('erb-nr').value.trim()||null,
   };
+  const gut=document.getElementById('erb-gut').checked, r=eingangsRe.find(x=>x.id===id);
+  if(gut){
+    felder.rechnungsart='gutschrift';
+    felder.betrag_netto=Math.abs(felder.betrag_netto);
+    if(felder.betrag_brutto!=null) felder.betrag_brutto=Math.abs(felder.betrag_brutto);
+  } else if(r&&erGutschrift(r)) felder.rechnungsart='rechnung';
   felder.betrag_mwst=felder.betrag_brutto!=null?Math.round((felder.betrag_brutto-felder.betrag_netto)*100)/100:null;
   if(await speichereBetrag(id, felder)){ closeModal('modal-er-betrag'); renderControlling(); toast('✔ Betrag gespeichert'); }
 }
@@ -2817,7 +2831,7 @@ function renderEingangsReSection(p, pER, erNetto, erOhneBetrag){
   const rows=pER.map(r=>{
     const datum=r.mail_datum?fmt(r.mail_datum.slice(0,10)):'–';
     const zaehlt=erZaehlt(r);
-    const betragTxt=r.betrag_netto!=null?eur2(r.betrag_netto):'–';
+    const betragTxt=r.betrag_netto!=null?eur2(erWert(r)):'–';
     const vorlaeufig = zaehlt && /^vorläufig/.test(r.betrag_hinweis||'');
     const betrag=erNurInfo(r)
       ? `<span style="color:var(--t2);text-decoration:line-through">${betragTxt}</span><div><span class="badge" style="font-size:10px;background:var(--card2);color:var(--t2)">${r.status==='doppelt'?'doppelt – zählt nicht':'in Schlussrechnung verrechnet'}</span></div>`
@@ -2835,7 +2849,7 @@ function renderEingangsReSection(p, pER, erNetto, erOhneBetrag){
       <td style="font-weight:700;white-space:nowrap">${betrag}</td>
       <td style="white-space:nowrap">
         ${r.storage_pfad?`<button class="btn btn-blue btn-sm" onclick="openEingangsPdf(${r.id})" title="PDF öffnen">📄</button>`:''}
-        ${!zaehlt&&!erNurInfo(r)&&r.betrag_netto!=null?`<button class="btn btn-primary btn-sm" onclick="bestaetigeBetrag(${r.id})" title="Vorschlag ${eur2(r.betrag_netto)} netto übernehmen">✓</button>`:''}
+        ${!zaehlt&&!erNurInfo(r)&&r.betrag_netto!=null?`<button class="btn btn-primary btn-sm" onclick="bestaetigeBetrag(${r.id})" title="Vorschlag ${eur2(erWert(r))} netto übernehmen">✓</button>`:''}
         <button class="edit-btn" onclick="openBetragModal(${r.id})" title="Betrag eintragen / korrigieren">✏</button>
         <button class="del-btn" onclick="deleteEingangsRe(${r.id})" title="Aus Liste und Summen entfernen">🗑</button>
       </td>

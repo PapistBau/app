@@ -723,6 +723,9 @@ def verrechne_projekt(rows, eigene_ids):
                 setze(r, betrag_netto=-abs(r["betrag_netto"]), betrag_status="sicher", betrag_hinweis="Korrektur/Storno zu vorhandenem Beleg")
             else:
                 setze(r, betrag_status="pruefen", betrag_hinweis="Korrektur/Storno ohne vorhandenen Ursprungsbeleg – bitte prüfen")
+        elif art == "gutschrift" and r["betrag_status"] == "sicher":
+            # die App zieht Gutschriften von den Kosten ab → nie ohne Andys Blick ins PDF
+            setze(r, betrag_status="pruefen", betrag_hinweis="Gutschrift – bitte prüfen (wird von den Kosten abgezogen)")
 
     # nur tatsächliche Änderungen zurückgeben
     upd = {}
@@ -1130,6 +1133,11 @@ def selbsttest():
     assert not EIGENE_RE.match("Rechnung_00108_26.pdf") and not EIGENE_RE.match("Rechnung Beispiel 2260993 2008,13 €.pdf")
     e = betrag_aus_text("Beispielhersteller\nWarenwert : 216,60 EUR\n19,00 % MwSt. : 41,15 EUR\nRechnungswert : 257,75 EUR")
     assert (e["status"], e["netto"]) == ("sicher", 216.6), e
+
+    # Gutschrift: erst nach Prüfung; bestätigte bleibt unangetastet (das Minus rechnet die App)
+    e = verrechne_projekt([mk(90, "gutschrift", 50.0), mk(91, "gutschrift", 60.0, betrag_status="bestaetigt")], {"DE999999999"})
+    assert e[90]["betrag_status"] == "pruefen" and "betrag_netto" not in e[90], e
+    assert "betrag_status" not in e.get(91, {}) and "betrag_netto" not in e.get(91, {}), e
 
     print("Selbsttest OK")
     return 0
