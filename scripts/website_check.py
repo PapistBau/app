@@ -873,7 +873,7 @@ def werte_lighthouse(url, geraet, lh, feld=None):
                      "inp_ms": fm.get("INTERACTION_TO_NEXT_PAINT", {}).get("percentile"),
                      "cls": fm["CUMULATIVE_LAYOUT_SHIFT_SCORE"]["percentile"] / 100 if "CUMULATIVE_LAYOUT_SHIFT_SCORE" in fm else None},
             "chancen": [f"{a.get('title')} (spart ca. {ersparnis(a) / 1000:.1f} s)" for a in chancen[:4]],
-            "konsole": konsole}
+            "konsole": konsole, "details": tempo_details(lh)}
 
 
 def pagespeed(url, geraet, schluessel=None, psi_gesperrt=False):
@@ -952,6 +952,9 @@ def vergleiche(b, vorher):
     noch_da = {k.split("|")[0] for k in neu_keys} & set(sammel)      # Liste nur geändert → nicht „behoben“
     b.behoben = sorted(vorher.get("texte", {}).get(k, k) for k in alt - neu_keys if k.split("|")[0] not in noch_da)
     b.vorher_datum = vorher.get("datum")
+    # Punkteverlauf fürs Geschwindigkeits-PDF; Ergebnisse vor dem 30.12.2026 hatten nur die Kennzahlen
+    b.verlauf = vorher.get("verlauf") or [v for v in [{"datum": vorher.get("datum"), "werte": {
+        k[4:]: x.get("performance", 0) for k, x in vorher.get("kennzahlen", {}).items() if k.startswith("psi|") and isinstance(x, dict)}}] if v["werte"]]
     themen_alt = {i for k in alt for i in thema_ids(k)}
     themen_jetzt = {i for k in neu_keys for i in thema_ids(k)}
     b.themen_neu = themen_jetzt - themen_alt
@@ -962,7 +965,8 @@ def vergleiche(b, vorher):
 def merkdaten(b, heute):
     wichtig = [p for p in b.punkte if p["stufe"] != HINWEIS]
     return {"datum": heute.isoformat(), "keys": [p["key"] for p in wichtig],
-            "texte": {p["key"]: p["text"] for p in wichtig}, "kennzahlen": b.kennzahlen}
+            "texte": {p["key"]: p["text"] for p in wichtig}, "kennzahlen": b.kennzahlen,
+            "verlauf": (getattr(b, "verlauf", []) + ([{"datum": heute.isoformat(), "werte": tempo_werte(b)}] if tempo_werte(b) else []))[-26:]}
 
 
 # ── Kurze Mail in Klartext (Einzelheiten stehen im PDF) ──
@@ -1041,6 +1045,8 @@ def themen(b):
         elif tid == "tempo":
             h = tempo_schnitt(b, "mobile")
             c = tempo_schnitt(b, "desktop")
+            if not t["fehler"]:
+                titel = "Die Website könnte am Handy schneller laden"
             text = f"Google gibt {h} von 100 Punkten" + (f" (Computer: {c})" if c is not None else "") + ". Gut ist ab 90."
         elif tid in ("ohne-beschreibung", "duenne-seiten", "noindex", "langsame-seiten"):
             text += " Betroffen: " + ", ".join(t["punkte"][0]["details"][:3]) + ("." if len(t["punkte"][0]["details"]) <= 3 else " und weitere.")
@@ -1080,6 +1086,10 @@ def status_satz(ts):
     return "#1a7f37", "Alles in Ordnung", "nichts zu tun"
 
 
+def anhang_text(b):
+    return ["Website-Check: alle geprüften Punkte"] + (["Geschwindigkeit: ausführliche Messung mit Verbesserungen"] if any(p.get("details") for p in b.pagespeed) else [])
+
+
 def mail_html(b, heute, logo_cid=None, mit_pdf=True):
     e, ts = html.escape, themen(b)
     farbe, gross, klein = status_satz(ts)
@@ -1109,7 +1119,7 @@ def mail_html(b, heute, logo_cid=None, mit_pdf=True):
         f'<td style="padding:10px 0;border-bottom:1px solid #cccccc;font-size:15px;font-weight:bold;text-align:right;white-space:nowrap;color:{ {True: "#1a7f37", None: "#b8860b", False: "#c00000"}[gut] }">{e(v)}</td></tr>'
         for n, v, gut in ueberblick(b)) + "</table>")
     if mit_pdf:
-        teile.append('<p style="font-size:15px;line-height:1.5;color:#111111;margin:20px 0 0">Alle Einzelheiten stehen im angehängten PDF. Das kannst du so an die Betreuung deiner Website weiterleiten.</p>')
+        teile.append('<p style="font-size:15px;line-height:1.5;color:#111111;margin:20px 0 0"><b>Im Anhang</b> zum Weiterleiten an die Betreuung deiner Website:' + "".join(f"<br>• {x}" for x in anhang_text(b)) + "</p>")
     return ('<!DOCTYPE html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>'
             f'<body style="margin:0;padding:18px;font-family:Arial,Helvetica,sans-serif;background:#ffffff"><div style="max-width:520px;margin:0 auto">{"".join(teile)}</div></body></html>')
 
@@ -1126,7 +1136,7 @@ def mail_text(b, heute):
         for t in gruppe:
             z += [f"- {t['titel']}" + (" (NEU)" if t["neu"] else "")] + ([f"  {t['text']}"] if t["text"] else []) + ([f"  -> {t['tun']}"] if t["tun"] and wichtig else [])
     z += ["", "AUF EINEN BLICK"] + [f"{n}: {v}" for n, v, _ in ueberblick(b)]
-    return "\n".join(z + ["", "Alle Einzelheiten stehen im angehängten PDF.", ""])
+    return "\n".join(z + ["", "IM ANHANG"] + ["- " + x for x in anhang_text(b)] + [""])
 
 
 # ── Ausführlicher Bericht (PDF) ──
@@ -1241,9 +1251,270 @@ def bericht_html(b, heute):
     return "".join(teile)
 
 
-def bericht_pdf(b, heute):
-    import tagesuebersicht as tu   # gleicher Ordner: Briefpapier-Stil und PDF-Druck teilen
-    return tu.als_pdf(tu.pdf_seite("Website-Check papist-bau.de", "Einzelheiten", heute, bericht_html(b, heute)))
+def anhaenge(b, heute):
+    """→ [(Dateiname, Überschrift, Inhalt)]; die Geschwindigkeit nur, wenn gemessen wurde."""
+    a = [("Website-Check", "Website-Check papist-bau.de", bericht_html(b, heute))]
+    if any(p.get("details") for p in b.pagespeed):
+        a.append(("Geschwindigkeit", "Geschwindigkeit papist-bau.de", tempo_html(b, heute)))
+    return a
+
+
+# ── Ausführliche Geschwindigkeits-Auswertung (eigenes PDF zum Weitergeben) ──
+
+# Messwert → (Name, Kurzform, Erklärung, gut bis, schlecht ab, Einheit); Grenzen von Google
+MESSWERTE = {
+    "first-contentful-paint": ("Erster Inhalt", "FCP", "Zeit, bis überhaupt etwas zu sehen ist", 1800, 3000, "ms"),
+    "largest-contentful-paint": ("Hauptinhalt sichtbar", "LCP", "Zeit, bis das größte Bild oder der größte Text oben zu sehen ist", 2500, 4000, "ms"),
+    "speed-index": ("Bildaufbau", "SI", "Wie zügig sich der sichtbare Bereich füllt", 3400, 5800, "ms"),
+    "total-blocking-time": ("Blockierte Zeit", "TBT", "Zeit, in der die Seite nicht auf Antippen reagiert", 200, 600, "ms"),
+    "cumulative-layout-shift": ("Verrutschen", "CLS", "Wie stark Inhalte beim Laden springen", 0.1, 0.25, ""),
+}
+MESSWERTE_PC = {"first-contentful-paint": (934, 1600), "largest-contentful-paint": (1200, 2400), "speed-index": (1311, 2300), "total-blocking-time": (150, 350)}
+
+# Maßnahme → (Prüfungen bei Google: die erste vorhandene zählt, Überschrift, was zu tun ist)
+MASSNAHMEN = {
+    "bilder": (("modern-image-formats", "image-delivery-insight"), "Bilder in WebP oder AVIF umwandeln", "Bilder mit einem Bild-Plugin (z. B. Imagify oder ShortPixel) umwandeln und stärker komprimieren."),
+    "bildgroesse": (("uses-responsive-images",), "Bilder in passender Größe ausliefern", "In Elementor eine kleinere Bildgröße wählen, statt das Original vom Browser verkleinern zu lassen."),
+    "bildqualitaet": (("uses-optimized-images",), "Bilder stärker komprimieren", "JPEG-Bilder mit etwa 80–85 % Qualität speichern."),
+    "bilder-spaeter": (("offscreen-images",), "Bilder weiter unten erst später laden", "„Lazy Load“ in WP Rocket auch für diese Bilder einschalten."),
+    "hauptbild": (("prioritize-lcp-image", "lcp-discovery-insight"), "Das große Bild oben früher laden", "Das oberste Bild vorladen (Preload) und von Lazy Load ausnehmen."),
+    "blockierend": (("render-blocking-resources", "render-blocking-insight"), "Dateien, die den Seitenaufbau aufhalten", "Kritisches CSS einbinden, übrige CSS- und JavaScript-Dateien verzögert laden (WP Rocket: Datei-Optimierung)."),
+    "css": (("unused-css-rules",), "Ungenutztes CSS entfernen", "In WP Rocket „Ungenutztes CSS entfernen“ einschalten; nicht benötigte Plugins auf dieser Seite abschalten."),
+    "js": (("unused-javascript",), "Ungenutztes JavaScript verringern", "Skripte nur auf den Seiten laden, die sie brauchen, oder erst nach der ersten Bedienung ausführen."),
+    "js-alt": (("legacy-javascript", "legacy-javascript-insight"), "Veraltetes JavaScript ersetzen", "Design und Plugins aktualisieren."),
+    "js-doppelt": (("duplicated-javascript", "duplicated-javascript-insight"), "Doppelt geladenes JavaScript entfernen", "Prüfen, welche Plugins dieselbe Bibliothek mitbringen."),
+    "js-laufzeit": (("bootup-time",), "JavaScript rechnet lange", "Aufwendige Effekte und Plugins verringern."),
+    "minify": (("unminified-css",), "CSS verkleinern", "„CSS verkleinern (Minify)“ in WP Rocket einschalten."),
+    "minify-js": (("unminified-javascript",), "JavaScript verkleinern", "„JavaScript verkleinern (Minify)“ in WP Rocket einschalten."),
+    "kompression": (("uses-text-compression",), "Textdateien komprimiert übertragen", "GZIP oder Brotli am Server auch für diese Dateien einschalten."),
+    "http2": (("uses-http2", "modern-http-insight"), "Modernes Übertragungsverfahren (HTTP/2) nutzen", "Beim Webhoster HTTP/2 oder HTTP/3 einschalten lassen."),
+    "server": (("server-response-time", "document-latency-insight"), "Server antwortet zu langsam", "Seiten-Cache prüfen, PHP-Version und Tarif beim Webhoster prüfen."),
+    "cache": (("uses-long-cache-ttl", "cache-insight"), "Dateien länger im Browser speichern", "Speicherdauer (Cache-Control) für Bilder, CSS und Skripte auf ein Jahr setzen. Hilft vor allem beim zweiten Besuch."),
+    "schrift": (("font-display", "font-display-insight"), "Text schon vor dem Laden der Schrift zeigen", "Für die Schriften „font-display: swap“ setzen."),
+    "masse": (("unsized-images",), "Bildern feste Maße geben", "Breite und Höhe angeben, damit beim Laden nichts verrutscht."),
+    "gewicht": (("total-byte-weight",), "Seite insgesamt zu groß", "Größte Dateien (siehe unten) verkleinern oder weglassen."),
+    "dom": (("dom-size", "dom-size-insight"), "Seite hat sehr viele Elemente", "Verschachtelte Elementor-Bereiche vereinfachen."),
+    "animation": (("efficient-animated-content",), "GIFs durch Videos ersetzen", "Bewegte GIFs als MP4 oder WebM einbinden."),
+    "umleitung": (("redirects",), "Weiterleitungen vermeiden", "Direkt auf die endgültige Adresse verlinken."),
+}
+
+
+def groesse(n):
+    n = (n or 0) / 1024
+    return f"{n / 1024:.1f} MB".replace(".", ",") if n >= 1000 else f"{n:.0f} KB"
+
+
+def dauer(ms):
+    return f"{ms / 1000:.1f} s".replace(".", ",") if ms >= 1000 else f"{ms:.0f} ms"
+
+
+def dateiname(url, n=88):
+    """Adresse lesbar kürzen: eigene Seite ohne Domain, ohne Anhängsel hinter dem Fragezeichen."""
+    u = str(url or "").split("?")[0].split("#")[0]
+    if u.startswith("data:"):
+        return "(im Quelltext eingebettet)"
+    u = re.sub(r"^https?://(www\.)?papist-bau\.de(?=/)", "", u)
+    u = re.sub(r"^https?://", "", u)
+    return u if len(u) <= n else u[:n // 3] + " … " + u[-(n - n // 3 - 3):]
+
+
+def tempo_details(lh):
+    """Alles für die ausführliche Auswertung aus einem Lighthouse-Ergebnis (fehlende Teile bleiben leer)."""
+    au = lh.get("audits", {})
+
+    def liste(name):
+        i = (au.get(name, {}).get("details") or {}).get("items")
+        return [x for x in i if isinstance(x, dict)] if isinstance(i, list) else []
+
+    d = {"werte": {k: au[k]["numericValue"] for k in MESSWERTE if isinstance(au.get(k, {}).get("numericValue"), (int, float))}}
+    d["massnahmen"] = []
+    for mid, (namen, _, _) in MASSNAHMEN.items():
+        a = next((au[n] for n in namen if n in au), None)
+        if not a or a.get("score") is None or a["score"] >= 0.9:
+            continue
+        name = next(n for n in namen if n in au)
+        det, items = a.get("details") or {}, liste(name)
+        ms = max([det.get("overallSavingsMs") or 0] + [v for k, v in (a.get("metricSavings") or {}).items() if k in ("FCP", "LCP", "TBT") and v])
+        dateien = []
+        for i in items:
+            if i.get("url"):
+                dateien.append({"url": i["url"], "gesamt": i.get("totalBytes"), "bytes": i.get("wastedBytes"), "ms": i.get("wastedMs") or (i.get("total") if mid == "js-laufzeit" else None)})
+        d["massnahmen"].append({"id": mid, "ms": ms, "bytes": sum(x["bytes"] or 0 for x in dateien) if mid not in ("cache", "gewicht") else 0,
+                                "wert": str(a.get("displayValue") or "").replace("\xa0", " "), "dateien": dateien})
+    d["arten"] = [{"art": i.get("resourceType"), "zahl": i.get("requestCount", 0), "bytes": i.get("transferSize", 0)} for i in liste("resource-summary")]
+    anfragen = [i for i in liste("network-requests") if i.get("url")]
+    d["dateien"] = [{"url": i["url"], "bytes": i.get("transferSize", 0), "art": i.get("resourceType", "")}
+                    for i in sorted(anfragen, key=lambda i: -(i.get("transferSize") or 0))[:10]]
+    d["fremd"] = [{"name": str(i.get("entity") if not isinstance(i.get("entity"), dict) else i["entity"].get("text")), "bytes": i.get("transferSize", 0), "ms": i.get("mainThreadTime") or 0}
+                  for i in (liste("third-party-summary") or liste("third-parties-insight"))]
+    d["server_ms"] = next((i.get("responseTime") for i in liste("server-response-time")), None)
+    teile = liste("largest-contentful-paint-element") + liste("lcp-breakdown-insight")
+    knoten = [t for t in teile if t.get("type") == "node"] + [i["node"] for t in teile for i in (t.get("items") or []) if isinstance(i, dict) and isinstance(i.get("node"), dict)]
+    d["lcp_element"] = next((str(k.get("nodeLabel") or "").replace("\n", " ")[:120] for k in knoten if k.get("nodeLabel")), "")
+    d["film"] = [{"ms": i.get("timing", 0), "bild": i["data"]} for i in liste("screenshot-thumbnails") if str(i.get("data", "")).startswith("data:image/")]
+    d["maengel"] = []
+    for kat in ("accessibility", "best-practices", "seo"):
+        for ref in lh.get("categories", {}).get(kat, {}).get("auditRefs", []):
+            a = au.get(ref.get("id"), {})
+            if a.get("score") is not None and a["score"] < 0.9 and a.get("scoreDisplayMode") != "informative":
+                bsp = [str((i.get("node") or {}).get("nodeLabel") or i.get("description") or "").replace("\n", " ")[:70] for i in liste(ref["id"]) if isinstance(i.get("node") or {}, dict)]
+                d["maengel"].append({"kat": kat, "titel": str(a.get("title", "")), "zahl": len(bsp), "beispiele": [x for x in dict.fromkeys(bsp) if x][:3]})
+    return d
+
+
+def messwert_stufe(name, wert, geraet):
+    gut, schlecht = MESSWERTE[name][3:5]
+    if geraet == "desktop":
+        gut, schlecht = MESSWERTE_PC.get(name, (gut, schlecht))
+    return "#1a7f37" if wert <= gut else "#b8860b" if wert <= schlecht else "#c00000"
+
+
+def tempo_werte(b):
+    """Punkte je Seite und Gerät, z. B. {"/|mobile": 73}"""
+    return {f"{kurz(p['url'])}|{p['geraet']}": p["kategorien"].get("performance", 0) for p in b.pagespeed if not p["fehler"]}
+
+
+def tempo_html(b, heute):
+    e = html.escape
+    ok = [p for p in b.pagespeed if not p["fehler"] and p.get("details")]
+    geraete = {"mobile": "Handy", "desktop": "Computer"}
+    seiten = list(dict.fromkeys(p["url"] for p in ok))
+
+    def name(u):
+        return "Startseite" if kurz(u) == "/" else kurz(u)
+
+    td = "padding:5px 7px;border-bottom:1px solid #ddd;font-size:11.5px;vertical-align:top;overflow-wrap:break-word"
+
+    def tabelle(kopf, zeilen, rechts=()):
+        k = "".join(f'<th style="padding:5px 7px;font-size:11px;background:#eee;text-align:{"right" if i in rechts else "left"}">{x}</th>' for i, x in enumerate(kopf))
+        z = "".join('<tr style="break-inside:avoid">' + "".join(f'<td style="{td};{"text-align:right;white-space:nowrap" if i in rechts else ""}">{x}</td>' for i, x in enumerate(r)) + "</tr>" for r in zeilen)
+        return f'<table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;margin:4px 0 10px"><thead><tr>{k}</tr></thead><tbody>{z}</tbody></table>'
+
+    def h2(t, neue_seite=False):
+        return f'<h2 style="font-size:16px;margin:{"0" if neue_seite else "20px"} 0 6px;border-bottom:2px solid #111;padding-bottom:4px;break-after:avoid;{"break-before:page" if neue_seite else ""}">{t}</h2>'
+
+    def h3(t):
+        return f'<h3 style="font-size:13px;margin:14px 0 2px;break-after:avoid">{t}</h3>'
+
+    def text(t):
+        return f'<p style="font-size:12px;line-height:1.45;margin:4px 0">{t}</p>'
+
+    def farbig(t, farbe):
+        return f'<b style="color:{farbe}">{t}</b>'
+
+    finde = {(p["url"], p["geraet"]): p for p in ok}
+    t = []
+    # 1. Überblick mit Verlauf
+    verlauf = getattr(b, "verlauf", [])[-6:]
+    t.append(h2("Punkte von Google (0–100, gut ab 90)"))
+    zeilen = []
+    for u in seiten:
+        for g in geraete:
+            p = finde.get((u, g))
+            if not p:
+                continue
+            n = p["kategorien"].get("performance", 0)
+            alt = [v["werte"].get(f"{kurz(u)}|{g}") for v in verlauf]
+            zeilen.append([e(name(u)), geraete[g]] + [str(a) if a is not None else "–" for a in alt] + [farbig(n, farbe_punkte(n))])
+    t.append(tabelle(["Seite", "Gerät"] + [f"{datetime.date.fromisoformat(v['datum']):%d.%m.}" for v in verlauf] + ["heute"], zeilen, rechts=range(2, 3 + len(verlauf))))
+    t.append(text("Einzelne Messungen schwanken, Unterschiede bis etwa 10 Punkte sind normal. Entscheidend ist der Trend über mehrere Wochen. "
+                  "Gemessen wird wie bei Google PageSpeed Insights: das Handy mit gedrosselter Verbindung und Rechenleistung, also eher strenger als im Alltag."))
+    # 2. Einzelwerte
+    t.append(h2("Messwerte im Einzelnen"))
+    zeilen = []
+    for u in seiten:
+        for g in geraete:
+            p = finde.get((u, g))
+            if p:
+                w = p["details"]["werte"]
+                zeilen.append([e(name(u)), geraete[g]] + [farbig(("0" if w[k] < 0.005 else f"{w[k]:.2f}".replace(".", ",")) if MESSWERTE[k][5] == "" else dauer(w[k]), messwert_stufe(k, w[k], g)) if k in w else "–" for k in MESSWERTE])
+    t.append(tabelle(["Seite", "Gerät"] + [f"{v[0]} ({v[1]})" for v in MESSWERTE.values()], zeilen, rechts=range(2, 7)))
+    t.append(tabelle(["Messwert", "Bedeutung", "Gut am Handy", "Schlecht am Handy"],
+                     [[f"{v[0]} ({v[1]})", v[2], "bis " + (dauer(v[3]) if v[5] else str(v[3]).replace(".", ",")), "über " + (dauer(v[4]) if v[5] else str(v[4]).replace(".", ","))] for v in MESSWERTE.values()], rechts=(2, 3)))
+    t.append(text("Grün = gut, gelb = verbesserungswürdig, rot = schlecht. Am Computer gelten strengere Grenzen."))
+    feld = [p for p in ok if p["feld"].get("bewertung")]
+    if feld:
+        t.append(h3("Echte Besucher (Chrome-Daten der letzten 28 Tage)"))
+        bew = {"FAST": "gut", "AVERAGE": "verbesserungswürdig", "SLOW": "schlecht"}
+        t.append(tabelle(["Seite", "Gerät", "Bewertung", "Hauptinhalt (LCP)", "Reaktion (INP)", "Verrutschen (CLS)"],
+                         [[e(name(p["url"])), geraete[p["geraet"]], bew.get(p["feld"]["bewertung"], e(str(p["feld"]["bewertung"]))), dauer(p["feld"]["lcp_ms"]) if p["feld"]["lcp_ms"] else "–",
+                           dauer(p["feld"]["inp_ms"]) if p["feld"]["inp_ms"] else "–", f'{p["feld"]["cls"]:.2f}'.replace(".", ",") if p["feld"]["cls"] is not None else "–"] for p in feld], rechts=(3, 4, 5)))
+    # 3. Maßnahmen über alle Seiten
+    alle = {}
+    for p in ok:
+        for m in p["details"]["massnahmen"]:
+            alle.setdefault(m["id"], []).append((p, m))
+    folge = sorted(alle, key=lambda i: (-max(m["ms"] for _, m in alle[i]), -max(m["bytes"] for _, m in alle[i])))
+    t.append(h2("Was am meisten bringt", neue_seite=True))
+    t.append(text("Sortiert nach der größten möglichen Zeitersparnis auf einer Seite. Die Werte sind Schätzungen von Google und lassen sich nicht einfach zusammenzählen."))
+    zeilen = []
+    for n, i in enumerate(folge, 1):
+        _, titel, tun = MASSNAHMEN[i]
+        ms, by = max(m["ms"] for _, m in alle[i]), max(m["bytes"] for _, m in alle[i])
+        wo = ", ".join(f"{e(name(u))} ({' + '.join(geraete[g] for g in geraete if any(p['url'] == u and p['geraet'] == g for p, _ in alle[i]))})" for u in seiten if any(p["url"] == u for p, _ in alle[i]))
+        zeilen.append([str(n), f"<b>{e(titel)}</b><br>{e(tun)}<br><span style=\"color:#666\">{wo}</span>", "bis " + dauer(ms) if ms >= 50 else "–", "bis " + groesse(by) if by >= 1024 else "–"])
+    t.append(tabelle(["Nr.", "Maßnahme", "Zeit", "Daten"], zeilen, rechts=(2, 3)) if zeilen else text("Google hat keine Verbesserungen vorgeschlagen."))
+    # 4. Jede Seite im Detail
+    arten = {"image": "Bilder", "script": "JavaScript", "stylesheet": "CSS", "font": "Schriften", "document": "Grundgerüst (HTML)", "media": "Videos/Audio", "other": "Sonstiges", "third-party": "davon von fremden Servern"}
+    for u in seiten:
+        t.append(h2(f"Im Detail: {e(name(u))}", neue_seite=True))
+        hd, pc = finde.get((u, "mobile")), finde.get((u, "desktop"))
+        p = hd or pc
+        d = p["details"]
+        if d["film"]:
+            t.append(h3(f"So baut sich die Seite auf ({geraete[p['geraet']]})"))
+            t.append('<div style="display:flex;gap:6px;margin:6px 0 10px;break-inside:avoid">' + "".join(
+                f'<div style="flex:1;text-align:center;font-size:10.5px"><img src="{e(f["bild"])}" style="width:100%;border:1px solid #bbb;display:block"><div style="margin-top:3px">{dauer(f["ms"])}</div></div>' for f in d["film"][:8]) + "</div>")
+        fakten = []
+        if d["server_ms"] is not None:
+            fakten.append(f"Antwortzeit des Servers: <b>{dauer(d['server_ms'])}</b> (gut: unter 600 ms)")
+        if d["lcp_element"]:
+            fakten.append(f"Größter Inhalt oben (LCP): „{e(d['lcp_element'])}“")
+        if fakten:
+            t.append(text("<br>".join(fakten)))
+        gesamt = {g: next((a for a in x["details"]["arten"] if a["art"] == "total"), None) for g, x in (("mobile", hd), ("desktop", pc)) if x}
+        zeilen = []
+        for art, bez in list(arten.items()) + [("total", "<b>Gesamt</b>")]:
+            zelle = []
+            for x in (hd, pc):
+                a = next((a for a in x["details"]["arten"] if a["art"] == art), None) if x else None
+                zelle += [str(a["zahl"]), groesse(a["bytes"])] if a and a["zahl"] else ["–", "–"]
+            if any(z != "–" for z in zelle):
+                zeilen.append([bez] + zelle)
+        if any(gesamt.values()):
+            t.append(h3("Datenmenge") + tabelle(["Art", "Handy: Dateien", "Größe", "Computer: Dateien", "Größe"], zeilen, rechts=(1, 2, 3, 4)))
+        if d["dateien"]:
+            t.append(h3("Die 10 größten Dateien") + tabelle(["Datei", "Größe"], [[e(dateiname(f["url"])), groesse(f["bytes"])] for f in d["dateien"]], rechts=(1,)))
+        if d["fremd"]:
+            t.append(h3("Fremde Anbieter") + tabelle(["Anbieter", "Größe", "Rechenzeit"], [[e(f["name"]), groesse(f["bytes"]), dauer(f["ms"])] for f in sorted(d["fremd"], key=lambda f: -f["bytes"])[:10]], rechts=(1, 2)))
+        for m in sorted(d["massnahmen"], key=lambda m: (-m["ms"], -m["bytes"])):
+            dateien = {f["url"]: f for f in reversed(m["dateien"]) if f["ms"] or f["bytes"] is None or f["bytes"] >= 1024}.values()
+            if not dateien or m["id"] in ("http2", "gewicht"):
+                continue
+            spalten = [("gesamt", "Größe", groesse), ("bytes", "Ersparnis", groesse), ("ms", "Rechenzeit" if m["id"] == "js-laufzeit" else "Zeit", dauer)]
+            spalten = [s for s in spalten if any(f[s[0]] for f in dateien)]
+            fs = sorted(dateien, key=lambda f: -((f["ms"] if m["id"] in ("blockierend", "js-laufzeit") else f["bytes"] or f["gesamt"]) or 0))
+            t.append(h3(e(MASSNAHMEN[m["id"]][1]) + (f' <span style="font-weight:normal;color:#555">– {e(m["wert"])}</span>' if m["wert"] else ""))
+                     + tabelle(["Datei"] + [s[1] for s in spalten], [[e(dateiname(f["url"]))] + [s[2](f[s[0]]) if f[s[0]] else "–" for s in spalten] for f in fs[:8]], rechts=range(1, 1 + len(spalten)))
+                     + (text(f"… und {len(fs) - 8} weitere Dateien") if len(fs) > 8 else ""))
+    # 5. Übrige Google-Prüfungen
+    t.append(h2("Weitere Google-Bewertungen", neue_seite=True))
+    kats = {"accessibility": "Barrierefreiheit", "best-practices": "Technik", "seo": "Suchmaschinen"}
+    t.append(tabelle(["Seite", "Gerät"] + list(kats.values()), [[e(name(p["url"])), geraete[p["geraet"]]] + [farbig(p["kategorien"].get(k, "–"), farbe_punkte(p["kategorien"].get(k, 0))) for k in kats] for p in ok], rechts=(2, 3, 4)))
+    funde = {}
+    for p in ok:
+        for m in p["details"]["maengel"]:
+            x = funde.setdefault((m["kat"], m["titel"]), {"seiten": set(), "beispiele": []})
+            x["seiten"].add(name(p["url"]))
+            x["beispiele"] += [y for y in m["beispiele"] if y not in x["beispiele"]]
+    if funde:
+        t.append(tabelle(["Bereich", "Beanstandung", "Seiten"], [[kats[k], e(titel) + (f'<br><span style="color:#666">z. B. {e(" · ".join(x["beispiele"][:3]))}</span>' if x["beispiele"] else ""), e(", ".join(sorted(x["seiten"])))]
+                                                                     for (k, titel), x in funde.items()]))
+    fehlend = [f"{name(p['url'])} ({geraete[p['geraet']]})" for p in b.pagespeed if p["fehler"]]
+    if fehlend:
+        t.append(text("Diesmal nicht messbar: " + e(", ".join(fehlend))))
+    t.append(text('Selbst nachmessen: <a href="https://pagespeed.web.dev/analysis?url=https%3A%2F%2Fpapist-bau.de%2F">pagespeed.web.dev</a>'))
+    return "".join(t)
 
 
 def betreff(b, heute):
@@ -1263,12 +1534,12 @@ def baue_mail(b, heute, von, an):
     m.set_content(mail_text(b, heute))
     m.add_alternative(mail_html(b, heute, cid[1:-1]), subtype="html")
     m.get_payload()[1].add_related(tu.LOGO.read_bytes(), "image", "png", cid=cid, disposition="inline", filename="logo.png")
-    name = f"Website-Check_{heute:%Y-%m-%d}"
-    try:
-        m.add_attachment(bericht_pdf(b, heute), maintype="application", subtype="pdf", filename=name + ".pdf")
-    except Exception:      # lieber der Bericht als Webseite als gar keine Einzelheiten
-        seite = tu.pdf_seite("Website-Check papist-bau.de", "Einzelheiten", heute, bericht_html(b, heute))
-        m.add_attachment(seite.encode("utf-8"), maintype="text", subtype="html", filename=name + ".html")
+    for name, titel, inhalt in anhaenge(b, heute):
+        seite = tu.pdf_seite(titel, "Einzelheiten", heute, inhalt)
+        try:
+            m.add_attachment(tu.als_pdf(seite), maintype="application", subtype="pdf", filename=f"{name}_{heute:%Y-%m-%d}.pdf")
+        except Exception:      # lieber der Bericht als Webseite als gar keine Einzelheiten
+            m.add_attachment(seite.encode("utf-8"), maintype="text", subtype="html", filename=f"{name}_{heute:%Y-%m-%d}.html")
     return m, tu.sende
 
 
@@ -1334,6 +1605,23 @@ def selbsttest():
     assert ist_archiv("https://papist-bau.de/tag/bad/") and ist_archiv("https://papist-bau.de/2025/04/")
     assert ist_archiv("https://papist-bau.de/team-category/team/") and not ist_archiv("https://papist-bau.de/kontakt/")
     assert not ist_seite_intern('https://papist-bau.de/job/x/"+49123\\"')
+    # Ausführliche Geschwindigkeit: alte und neue Prüfungsnamen, fehlende Teile, Verlauf
+    lh = {"categories": {"performance": {"score": 0.4}, "seo": {"score": 0.8, "auditRefs": [{"id": "link-text"}]}}, "audits": {
+        "largest-contentful-paint": {"numericValue": 5100, "displayValue": "5,1 s", "score": 0.2},
+        "render-blocking-insight": {"score": 0, "metricSavings": {"FCP": 1500}, "details": {"items": [{"url": "https://papist-bau.de/a<b>.css?x=1", "totalBytes": 2048, "wastedMs": 700}]}},
+        "unused-css-rules": {"score": 1, "details": {"items": []}},
+        "link-text": {"score": 0, "title": "Links <ohne> Text", "details": {"items": [{"node": {"nodeLabel": "Hier"}}]}}}}
+    p = werte_lighthouse(START, "mobile", lh)
+    assert [m["id"] for m in p["details"]["massnahmen"]] == ["blockierend"] and p["details"]["massnahmen"][0]["ms"] == 1500
+    assert dateiname("https://papist-bau.de/a.css?x=1") == "/a.css" and len(dateiname("https://x.de/" + "a" * 300)) <= 90
+    assert groesse(2048) == "2 KB" and groesse(3 * 1024 * 1024) == "3,0 MB" and dauer(1550) in ("1,5 s", "1,6 s") and dauer(80) == "80 ms"
+    b = Bericht()
+    b.pagespeed = [p, {**werte_lighthouse(START, "desktop", {}), "quelle": "Lighthouse"}, {"url": KONTAKTSEITE, "geraet": "mobile", "fehler": "x"}]
+    vergleiche(b, {"datum": "2026-01-05", "keys": [], "kennzahlen": {"psi|/|mobile": {"performance": 33}}})
+    m = tempo_html(b, datetime.date(2026, 1, 12))
+    assert "05.01." in m and ">33<" in m and "/a&lt;b&gt;.css" in m and "Links &lt;ohne&gt; Text" in m and "nicht messbar" in m
+    assert [v["datum"] for v in merkdaten(b, datetime.date(2026, 1, 12))["verlauf"]] == ["2026-01-05", "2026-01-12"]
+    assert len(anhaenge(b, datetime.date(2026, 1, 12))) == 2 and len(anhaenge(Bericht(), datetime.date(2026, 1, 12))) == 1
     # Hintergrundbilder (auch mit \\/ und &quot; verpackt), Größenvarianten aus srcset nicht
     h = hintergrundbilder("https://papist-bau.de/x/", r'''<img srcset="https://papist-bau.de/wp-content/uploads/klein-300x1.jpg 300w">
         <div data-s="{&quot;url&quot;:&quot;https:\/\/papist-bau.de\/wp-content\/uploads\/a.jpg&quot;}" style="background:url(//papist-bau.de/wp-content/uploads/b.webp)">''')
@@ -1419,7 +1707,9 @@ def main():
         ziel.mkdir(parents=True, exist_ok=True)
         (ziel / "mail.html").write_text(mail_html(b, heute), encoding="utf-8")
         (ziel / "mail.txt").write_text(mail_text(b, heute), encoding="utf-8")
-        (ziel / "einzelheiten.pdf").write_bytes(bericht_pdf(b, heute))
+        import tagesuebersicht as tu
+        for name, titel, inhalt in anhaenge(b, heute):
+            (ziel / f"{name}.pdf").write_bytes(tu.als_pdf(tu.pdf_seite(titel, "Einzelheiten", heute, inhalt)))
         print(f"Bericht geschrieben, nichts verschickt: {zahlen}")
         return
     m, sende = baue_mail(b, heute, os.environ["IMAP_USER"], os.environ["MAIL_AN"])
