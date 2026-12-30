@@ -239,6 +239,7 @@ class Bericht:
         self.umleitungen = {}  # interne Adresse → Endadresse
         self.browser = []      # Ergebnisse aus dem Test in echten Browsern
         self.kaputte_adressen = set()
+        self.kaputt = []       # [{"art", "url", "seiten", "beschaedigt"}] – kaputte eigene Links und Dateien
 
     def melde(self, bereich, stufe, text, details=None, key=None):
         self.punkte.append({"bereich": bereich, "stufe": stufe, "text": text, "details": list(details or []),
@@ -491,14 +492,20 @@ def pruefe_links(b, gut):
         if not intern and (r["status"] in (401, 403, 429, 999) or any(x in z for x in BOT_SPERRE)):
             gesperrt.append(z)
             continue
-        beschaedigt = " – Link-Adresse beschädigt (Anführungszeichen/fehlendes mailto:/tel:)" if re.search(r'["\\]|%22|%5c', z, re.I) else ""
+        beschaedigt = bool(BESCHAEDIGT.search(z))
         b.kaputte_adressen.add(z)
-        kaputt.append((intern, f"{'/'.join(sorted(arten))}: {z if not intern else kurz(z)} → {r['status'] or r['fehler']}{beschaedigt}  (auf {wo})", z))
-    intern_k = [t for i, t, _ in kaputt if i]
+        if intern:
+            b.kaputt.append({"art": "/".join(sorted(arten)), "url": z, "seiten": sorted(kurz(q) for q in quellen), "beschaedigt": beschaedigt})
+        text = None if intern and beschaedigt else f"{'/'.join(sorted(arten))}: {z if not intern else kurz(z)} → {r['status'] or r['fehler']}  (auf {wo})"
+        kaputt.append((intern, text, z))
+    intern_k = [t for i, t, _ in kaputt if i and t]
+    for s in sorted({s for k in b.kaputt if k["beschaedigt"] for s in k["seiten"]}):
+        n = sum(1 for k in b.kaputt if k["beschaedigt"] and s in k["seiten"])
+        intern_k.append(f"{s}: {mz(n, 'Link hat', 'Links haben')} eine beschädigte Adresse (überzählige Anführungszeichen, mailto: bzw. tel: fehlt)")
     extern_k = [t for i, t, _ in kaputt if not i]
     b.kennzahlen["links_kaputt"] = len(kaputt)
     if intern_k:
-        b.melde("Links", FEHLER, f"{mz(len(intern_k), 'kaputter interner Link / Datei', 'kaputte interne Links / Dateien')}", intern_k,
+        b.melde("Links", FEHLER, f"{mz(len(b.kaputt), 'kaputter interner Link / Datei', 'kaputte interne Links / Dateien')}", intern_k,
                 key="intern-kaputt|" + "|".join(sorted(z for i, _, z in kaputt if i)))
     if extern_k:
         b.melde("Links", WARNUNG, f"{mz(len(extern_k), 'kaputter Link', 'kaputte Links')} zu anderen Webseiten", extern_k,
@@ -945,6 +952,10 @@ def vergleiche(b, vorher):
     noch_da = {k.split("|")[0] for k in neu_keys} & set(sammel)      # Liste nur geändert → nicht „behoben“
     b.behoben = sorted(vorher.get("texte", {}).get(k, k) for k in alt - neu_keys if k.split("|")[0] not in noch_da)
     b.vorher_datum = vorher.get("datum")
+    themen_alt = {i for k in alt for i in thema_ids(k)}
+    themen_jetzt = {i for k in neu_keys for i in thema_ids(k)}
+    b.themen_neu = themen_jetzt - themen_alt
+    b.themen_behoben = [THEMEN[i][0] if i in THEMEN else vorher.get("texte", {}).get(i, i) for i in sorted(themen_alt - themen_jetzt)]
     b.vorher_kennzahlen = vorher.get("kennzahlen", {})
 
 
@@ -954,7 +965,171 @@ def merkdaten(b, heute):
             "texte": {p["key"]: p["text"] for p in wichtig}, "kennzahlen": b.kennzahlen}
 
 
-# ── Bericht (Mail) ──
+# ── Kurze Mail in Klartext (Einzelheiten stehen im PDF) ──
+
+# Thema → (Überschrift, Erklärung, was zu tun ist, wichtig?). None bei „wichtig“ = nach Stufe (Fehler → wichtig)
+THEMEN = {
+    "startseite": ("Die Website ist nicht erreichbar", "Beim Check ließ sich die Startseite nicht öffnen.", "Sofort selbst aufrufen; wenn sie nicht kommt, den Webhoster anrufen.", True),
+    "seiten": ("Seiten lassen sich nicht öffnen", "Besucher landen auf einer Fehlerseite.", "Seiten wiederherstellen oder weiterleiten.", True),
+    "kontaktseite-weg": ("Die Kontaktseite fehlt", "Die Kontaktseite lässt sich nicht öffnen.", "Seite wiederherstellen.", True),
+    "kontaktseite-ohne-formular": ("Kontaktformular fehlt", "Auf der Kontaktseite ist kein Formular mehr.", "Formular wieder einbauen.", True),
+    "browser": ("Seiten funktionieren nicht in jedem Browser", "Einzelne Seiten machen in bestimmten Browsern Probleme.", "Betroffene Seiten laut PDF prüfen lassen.", True),
+    "kontaktlinks": ("Links für E-Mail und Telefon sind kaputt", "Wer darauf klickt, landet auf einer Fehlerseite.", "Links neu setzen lassen.", True),
+    "kein-google-tracking": ("Google-Tracking fehlt", "Du siehst nicht, wie viele Anfragen deine Google-Anzeigen bringen.", "Tracking zusammen mit einem Cookie-Banner einbauen lassen.", True),
+    "tracking-ohne-consent": ("Cookie-Banner fehlt", "Tracking läuft ohne Einwilligung der Besucher, das ist nicht erlaubt.", "Cookie-Banner einbauen lassen.", True),
+    "google-fonts": ("Schriften kommen direkt von Google", "Ohne Einwilligung kann das abgemahnt werden.", "Schriften auf der eigenen Website ablegen lassen.", True),
+    "ssl": ("Das Sicherheitszertifikat läuft ab", "Danach warnen Browser vor deiner Website.", "Beim Webhoster verlängern lassen.", True),
+    "noindex": ("Seiten sind für Google gesperrt", "Google zeigt diese Seiten nicht an.", "Sperre in Yoast aufheben.", True),
+    "tempo": ("Die Website lädt am Handy langsam", "", "Bilder verkleinern und unnötige Zusatzprogramme entfernen lassen.", None),
+    "langsame-seiten": ("Einzelne Seiten antworten langsam", "Der Server braucht länger als 3 Sekunden.", "Beim Webhoster nachfragen.", False),
+    "dateien": ("Bilder oder Links fehlen", "Einzelne Dateien der Website gibt es nicht mehr.", "Neu hochladen oder entfernen lassen.", False),
+    "extern-kaputt": ("Links zu fremden Websites gehen nicht mehr", "Die verlinkten Seiten gibt es nicht mehr.", "Links ändern oder entfernen.", False),
+    "js-fehler": ("Kleiner Programmfehler im Design", "Die Seiten funktionieren, einzelne Effekte evtl. nicht.", "Design und Plugins aktualisieren lassen.", False),
+    "ohne-beschreibung": ("Seiten ohne Google-Beschreibung", "Google sucht sich dort selbst einen Text aus.", "Beschreibung in Yoast eintragen.", False),
+    "duenne-seiten": ("Seiten fast ohne Text", "Solche Seiten bringen bei Google nichts.", "Ausfüllen oder aus Google nehmen.", False),
+}
+# Nur im PDF: für dich ohne direkten Nutzen, für die Betreuung der Website schon
+NUR_PDF = ("psi-best-practices", "psi-seo", "psi-accessibility")
+BESCHAEDIGT = re.compile(r'["\\]|%22|%5c', re.I)
+
+
+def thema_ids(key):
+    """Prüfpunkt → Thema/Themen in der Mail. Auch für gemerkte Schlüssel der Vorwoche."""
+    stamm, _, rest = key.partition("|")
+    if stamm in NUR_PDF:
+        return []
+    if stamm == "intern-kaputt":
+        adressen = rest.split("|")
+        return (["kontaktlinks"] if any(BESCHAEDIGT.search(a) for a in adressen) else []) + (["dateien"] if any(not BESCHAEDIGT.search(a) for a in adressen) else [])
+    stamm = {"psi-schlecht": "tempo", "psi-maessig": "tempo", "seite": "seiten", "ssl-ablauf": "ssl", "ssl-fehler": "ssl"}.get(stamm, stamm)
+    return [stamm if stamm in THEMEN else key]
+
+
+def tempo_schnitt(b, geraet):
+    werte = [p["kategorien"].get("performance", 0) for p in b.pagespeed if not p["fehler"] and p["geraet"] == geraet]
+    return round(sum(werte) / len(werte)) if werte else None
+
+
+def seitenliste(seiten, n=3):
+    seiten = sorted(set(seiten))
+    if len(seiten) > 1 and all("/job/" in s for s in seiten):
+        return f"in {len(seiten)} Stellenanzeigen"
+    return "auf " + ", ".join("der Startseite" if s == "/" else s for s in seiten[:n]) + (f" und {len(seiten) - n} weiteren" if len(seiten) > n else "")
+
+
+def themen(b):
+    """Fehler und Warnungen, zu wenigen verständlichen Punkten zusammengefasst (wichtige zuerst)."""
+    out = {}
+    for p in b.punkte:
+        if p["stufe"] == HINWEIS:
+            continue
+        for tid in thema_ids(p["key"]):
+            t = out.setdefault(tid, {"id": tid, "punkte": [], "fehler": False})
+            t["punkte"].append(p)
+            t["fehler"] |= p["stufe"] == FEHLER
+    for tid, t in out.items():
+        titel, text, tun, wichtig = THEMEN.get(tid, (t["punkte"][0]["text"], "", "", None))
+        if tid in ("kontaktlinks", "dateien"):
+            betroffen = [k for k in b.kaputt if k["beschaedigt"] == (tid == "kontaktlinks")]
+            if tid == "kontaktlinks" and betroffen:
+                titel += " " + seitenliste([s for k in betroffen for s in k["seiten"]])
+            elif betroffen:
+                titel = " und ".join(mz(n, e, v) for n, e, v in (
+                    (sum("ild" in k["art"] for k in betroffen), "Bild", "Bilder"), (sum("ild" not in k["art"] for k in betroffen), "Link/Datei", "Links/Dateien")) if n)
+                titel += " fehlt" if len(betroffen) == 1 else " fehlen"
+                text = "Betroffen: " + seitenliste([s for k in betroffen for s in k["seiten"]]).removeprefix("auf ").replace(" weiteren", " weitere") + "."
+        elif tid == "tempo":
+            h = tempo_schnitt(b, "mobile")
+            c = tempo_schnitt(b, "desktop")
+            text = f"Google gibt {h} von 100 Punkten" + (f" (Computer: {c})" if c is not None else "") + ". Gut ist ab 90."
+        elif tid in ("ohne-beschreibung", "duenne-seiten", "noindex", "langsame-seiten"):
+            text += " Betroffen: " + ", ".join(t["punkte"][0]["details"][:3]) + ("." if len(t["punkte"][0]["details"]) <= 3 else " und weitere.")
+        elif tid == "seiten":
+            text += " Betroffen: " + ", ".join(kurz(p["key"].split("|", 1)[1]) for p in t["punkte"][:3]) + ("." if len(t["punkte"]) <= 3 else " und weitere.")
+        elif tid == "ssl":
+            text = t["punkte"][0]["text"] + ". " + text
+        t.update(titel=titel, text=text, tun=tun, wichtig=t["fehler"] if wichtig is None else wichtig, neu=tid in getattr(b, "themen_neu", ()))
+    folge = list(THEMEN)
+    return sorted(out.values(), key=lambda t: (not t["wichtig"], folge.index(t["id"]) if t["id"] in THEMEN else 99))
+
+
+def ueberblick(b):
+    """Die wichtigsten Zahlen: (Bezeichnung, Wert, gut?)"""
+    k, ids = b.kennzahlen, {t["id"] for t in themen(b)}
+    z = [("Seiten erreichbar", f"{k.get('seiten_ok', 0)} von {k.get('seiten', 0)}", k.get("seiten_ok") == k.get("seiten")),
+         ("Kontaktformular", "fehlt" if ids & {"kontaktseite-weg", "kontaktseite-ohne-formular"} else "vorhanden", not ids & {"kontaktseite-weg", "kontaktseite-ohne-formular"})]
+    if k.get("browser_tests"):
+        z.append(("Chrome, Firefox, Safari", "alles gut" if k["browser_ok"] == k["browser_tests"] else f"{k['browser_tests'] - k['browser_ok']} Probleme", k["browser_ok"] == k["browser_tests"]))
+    for geraet, name in (("mobile", "Tempo am Handy"), ("desktop", "Tempo am Computer")):
+        n = tempo_schnitt(b, geraet)
+        if n is not None:
+            z.append((name, f"{n} von 100", True if n >= 90 else None if n >= 50 else False))
+    if "ssl_tage" in k:
+        z.append(("Sicherheitszertifikat", f"noch {k['ssl_tage']} Tage", k["ssl_tage"] >= 14))
+    recht = not any(p["bereich"] == "Rechtliches" for p in b.punkte)
+    z.append(("Impressum, Datenschutz", "verlinkt" if recht else "bitte prüfen", recht))
+    return z
+
+
+def status_satz(ts):
+    w, r = sum(t["wichtig"] for t in ts), sum(not t["wichtig"] for t in ts)
+    if w:
+        return "#c00000", mz(w, "wichtiger Punkt", "wichtige Punkte"), f"und {mz(r, 'Kleinigkeit', 'Kleinigkeiten')}" if r else "sonst ist alles in Ordnung"
+    if r:
+        return "#b8860b", mz(r, "Kleinigkeit", "Kleinigkeiten"), "nichts Dringendes"
+    return "#1a7f37", "Alles in Ordnung", "nichts zu tun"
+
+
+def mail_html(b, heute, logo_cid=None, mit_pdf=True):
+    e, ts = html.escape, themen(b)
+    farbe, gross, klein = status_satz(ts)
+    h2 = '<h2 style="font-size:17px;margin:28px 0 0;padding-bottom:8px;border-bottom:2px solid #111111;color:#111111">{}</h2>'
+    teile = []
+    if logo_cid:
+        teile.append(f'<img src="cid:{logo_cid}" alt="Papist Bau" width="190" style="display:block;border:0">')
+    teile.append(f'<h1 style="font-size:20px;margin:14px 0 2px;color:#111111">Website-Check</h1><div style="font-size:14px;color:#555555">papist-bau.de · {heute:%d.%m.%Y}</div>'
+                 f'<div style="margin:16px 0 0;padding:12px 16px;border-left:6px solid {farbe};background:#f5f5f5"><div style="font-size:21px;font-weight:bold;color:{farbe}">{gross}</div>'
+                 f'<div style="font-size:15px;color:#333333;margin-top:2px">{klein}</div></div>')
+    behoben = getattr(b, "themen_behoben", [])
+    if behoben:
+        teile.append('<div style="margin-top:12px;font-size:15px;line-height:1.45;color:#1a7f37"><b>Seit letztem Mal behoben:</b><br>' + "<br>".join("✓ " + e(t) for t in behoben) + "</div>")
+    marke = ' <span style="font-size:12px;background:#111111;color:#ffffff;padding:1px 6px;border-radius:3px;white-space:nowrap">NEU</span>'
+    for titel, wichtig in (("Wichtig", True), ("Kleinigkeiten", False)):
+        gruppe = [t for t in ts if t["wichtig"] == wichtig]
+        if not gruppe:
+            continue
+        teile.append(h2.format(titel))
+        for i, t in enumerate(gruppe, 1):
+            text = f'<div style="font-size:15px;line-height:1.45;color:#333333;margin-top:3px">{e(t["text"])}</div>' if t["text"] else ""
+            tun = f'<div style="font-size:15px;line-height:1.45;color:#111111;margin-top:3px">→ {e(t["tun"])}</div>' if t["tun"] and wichtig else ""
+            nummer = f"{i}. " if wichtig else ""
+            teile.append(f'<div style="padding:12px 0;border-bottom:1px solid #cccccc"><div style="font-size:16px;font-weight:bold;line-height:1.35;color:#111111">{nummer}{e(t["titel"])}{marke if t["neu"] else ""}</div>{text}{tun}</div>')
+    teile.append(h2.format("Auf einen Blick") + '<table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse">' + "".join(
+        f'<tr><td style="padding:10px 8px 10px 0;border-bottom:1px solid #cccccc;font-size:15px;color:#111111">{e(n)}</td>'
+        f'<td style="padding:10px 0;border-bottom:1px solid #cccccc;font-size:15px;font-weight:bold;text-align:right;white-space:nowrap;color:{ {True: "#1a7f37", None: "#b8860b", False: "#c00000"}[gut] }">{e(v)}</td></tr>'
+        for n, v, gut in ueberblick(b)) + "</table>")
+    if mit_pdf:
+        teile.append('<p style="font-size:15px;line-height:1.5;color:#111111;margin:20px 0 0">Alle Einzelheiten stehen im angehängten PDF. Das kannst du so an die Betreuung deiner Website weiterleiten.</p>')
+    return ('<!DOCTYPE html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>'
+            f'<body style="margin:0;padding:18px;font-family:Arial,Helvetica,sans-serif;background:#ffffff"><div style="max-width:520px;margin:0 auto">{"".join(teile)}</div></body></html>')
+
+
+def mail_text(b, heute):
+    ts = themen(b)
+    _, gross, klein = status_satz(ts)
+    z = [f"Website-Check papist-bau.de, {heute:%d.%m.%Y}", f"{gross}{' ' if klein.startswith('und') else ', '}{klein}", ""]
+    z += [f"Behoben: {t}" for t in getattr(b, "themen_behoben", [])]
+    for titel, wichtig in (("WICHTIG", True), ("KLEINIGKEITEN", False)):
+        gruppe = [t for t in ts if t["wichtig"] == wichtig]
+        if gruppe:
+            z += ["", titel]
+        for t in gruppe:
+            z += [f"- {t['titel']}" + (" (NEU)" if t["neu"] else "")] + ([f"  {t['text']}"] if t["text"] else []) + ([f"  -> {t['tun']}"] if t["tun"] and wichtig else [])
+    z += ["", "AUF EINEN BLICK"] + [f"{n}: {v}" for n, v, _ in ueberblick(b)]
+    return "\n".join(z + ["", "Alle Einzelheiten stehen im angehängten PDF.", ""])
+
+
+# ── Ausführlicher Bericht (PDF) ──
 
 BEREICHE = ["Erreichbarkeit", "Seiten", "Links", "Kontakt", "Tracking", "Datenschutz", "Rechtliches", "Browser",
             "Geschwindigkeit", "Suchmaschinen", "Sicherheit", "Technik"]
@@ -964,19 +1139,12 @@ def farbe_punkte(n):
     return "#1a7f37" if n >= 90 else "#b8860b" if n >= 50 else "#c00000"
 
 
-def bericht_html(b, heute, logo_cid=None):
+def bericht_html(b, heute):
+    """Inhalt des PDFs: alles, was geprüft wurde, nach Bereichen."""
     f, w, h = b.anzahl(FEHLER), b.anzahl(WARNUNG), b.anzahl(HINWEIS)
-    ampel, ampel_text = (("#c00000", "Handlungsbedarf") if f else ("#b8860b", "Kleinigkeiten") if w else ("#1a7f37", "Alles in Ordnung"))
-    td = 'style="padding:6px 8px;border-bottom:1px solid #ddd;font-size:13px;vertical-align:top"'
-    teile = []
-    if logo_cid:
-        teile.append(f'<img src="cid:{logo_cid}" alt="Papist Bau" width="170" style="display:block;border:0">')
-    teile.append(f'<h1 style="font-size:20px;margin:14px 0 4px;color:#111">Website-Check papist-bau.de</h1>'
-                 f'<div style="color:#555;font-size:13px;margin-bottom:12px">{heute:%d.%m.%Y} · KW {heute.isocalendar()[1]} · '
-                 f'{b.kennzahlen.get("seiten", 0)} Seiten und {b.kennzahlen.get("links_geprueft", 0)} Links/Dateien geprüft</div>')
-    teile.append(f'<div style="background:{ampel};color:#fff;padding:12px 14px;border-radius:4px;font-size:16px;font-weight:bold">'
-                 f'{ampel_text}: {mz(f, "Fehler", "Fehler")} · {mz(w, "Warnung", "Warnungen")} · {mz(h, "Hinweis", "Hinweise")}</div>')
-
+    td = 'style="padding:6px 8px;border-bottom:1px solid #ddd;font-size:12px;vertical-align:top;overflow-wrap:anywhere"'
+    teile = [f'<p style="font-size:13px;margin:12px 0 0">{b.kennzahlen.get("seiten", 0)} Seiten und {b.kennzahlen.get("links_geprueft", 0)} Links/Dateien geprüft: '
+             f'<b>{mz(f, "Fehler", "Fehler")}, {mz(w, "Warnung", "Warnungen")}, {mz(h, "Hinweis", "Hinweise")}</b></p>']
     wichtig = [p for p in b.punkte if p["stufe"] == FEHLER]
     if wichtig:
         teile.append('<h2 style="font-size:16px;margin:18px 0 6px">Das Wichtigste</h2><ol style="padding-left:20px;margin:0;font-size:14px">'
@@ -1005,8 +1173,8 @@ def bericht_html(b, heute, logo_cid=None):
         for p in ps:
             det = ""
             if p["details"]:
-                mehr = len(p["details"]) - 12
-                det = ('<div style="color:#444;font-size:12px;margin-top:3px">' + "<br>".join(html.escape(str(x)) for x in p["details"][:12])
+                mehr = len(p["details"]) - 40
+                det = ('<div style="color:#444;font-size:12px;margin-top:3px">' + "<br>".join(html.escape(str(x)) for x in p["details"][:40])
                        + (f"<br>… und {mehr} weitere" if mehr > 0 else "") + "</div>")
             z.append(f'<tr><td {td} width="80"><b style="color:{STUFE_FARBE[p["stufe"]]}">{STUFE_TEXT[p["stufe"]]}</b></td>'
                      f'<td {td}>{html.escape(p["text"])}{det}</td></tr>')
@@ -1070,29 +1238,17 @@ def bericht_html(b, heute, logo_cid=None):
         teile.append(f'<p style="font-size:13px">Mozilla Observatory (Sicherheits-Einstellungen des Servers): Note <b>{o["note"]}</b> '
                      f'({o["punkte"]}/100, {o["bestanden"]} Tests bestanden, {o["fehlgeschlagen"]} nicht) – '
                      f'<a href="{o["link"]}">Details</a></p>')
-    teile.append('<p style="font-size:12px;color:#777;margin-top:24px">Automatischer Check jeden Montag früh. '
-                 '<a href="https://pagespeed.web.dev/analysis?url=https%3A%2F%2Fpapist-bau.de%2F">PageSpeed selbst ansehen</a> · '
-                 '<a href="https://search.google.com/search-console">Google Search Console</a></p>')
-    return ('<!DOCTYPE html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>'
-            '<body style="margin:0;padding:16px;font-family:Arial,Helvetica,sans-serif;background:#fff;color:#111">'
-            f'<div style="max-width:720px;margin:0 auto">{"".join(teile)}</div></body></html>')
+    return "".join(teile)
 
 
-def bericht_text(b, heute):
-    z = [f"Website-Check papist-bau.de {heute:%d.%m.%Y}",
-         f"{mz(b.anzahl(FEHLER), 'Fehler', 'Fehler')}, {mz(b.anzahl(WARNUNG), 'Warnung', 'Warnungen')}, {mz(b.anzahl(HINWEIS), 'Hinweis', 'Hinweise')}", ""]
-    for p in b.punkte:
-        z.append(f"[{STUFE_TEXT[p['stufe']]}] {p['bereich']}: {p['text']}")
-        z += [f"    {d}" for d in p["details"][:12]]
-    z.append("")
-    z += [f"[OK] {bb}: {t}" for bb, t in b.ok]
-    return "\n".join(z) + "\n"
+def bericht_pdf(b, heute):
+    import tagesuebersicht as tu   # gleicher Ordner: Briefpapier-Stil und PDF-Druck teilen
+    return tu.als_pdf(tu.pdf_seite("Website-Check papist-bau.de", "Einzelheiten", heute, bericht_html(b, heute)))
 
 
 def betreff(b, heute):
-    f, w = b.anzahl(FEHLER), b.anzahl(WARNUNG)
-    zustand = f"{mz(f, 'Fehler', 'Fehler')}, {mz(w, 'Warnung', 'Warnungen')}" if f or w else "alles in Ordnung"
-    return f"Website-Check papist-bau.de KW {heute.isocalendar()[1]}: {zustand}"
+    _, gross, _ = status_satz(themen(b))
+    return f"Website-Check KW {heute.isocalendar()[1]}: {gross}"
 
 
 def baue_mail(b, heute, von, an):
@@ -1104,9 +1260,15 @@ def baue_mail(b, heute, von, an):
     m["Date"] = email.utils.localtime()
     m["Message-ID"] = email.utils.make_msgid(domain=von.split("@")[-1])
     cid = email.utils.make_msgid(domain=von.split("@")[-1])
-    m.set_content(bericht_text(b, heute))
-    m.add_alternative(bericht_html(b, heute, cid[1:-1]), subtype="html")
+    m.set_content(mail_text(b, heute))
+    m.add_alternative(mail_html(b, heute, cid[1:-1]), subtype="html")
     m.get_payload()[1].add_related(tu.LOGO.read_bytes(), "image", "png", cid=cid, disposition="inline", filename="logo.png")
+    name = f"Website-Check_{heute:%Y-%m-%d}"
+    try:
+        m.add_attachment(bericht_pdf(b, heute), maintype="application", subtype="pdf", filename=name + ".pdf")
+    except Exception:      # lieber der Bericht als Webseite als gar keine Einzelheiten
+        seite = tu.pdf_seite("Website-Check papist-bau.de", "Einzelheiten", heute, bericht_html(b, heute))
+        m.add_attachment(seite.encode("utf-8"), maintype="text", subtype="html", filename=name + ".html")
     return m, tu.sende
 
 
@@ -1197,8 +1359,28 @@ def selbsttest():
     assert b.punkte[0]["neu"] and not b.punkte[1]["neu"] and b.behoben == ["Alter Fehler"]
     heute = datetime.date(2026, 1, 12)
     h = bericht_html(b, heute)
-    assert "Handlungsbedarf" in h and "NEU" in h and "BEHOBEN" in h and "Alter Fehler" in h and "KW 3" in h
-    assert betreff(b, heute) == "Website-Check papist-bau.de KW 3: 1 Fehler, 0 Warnungen"
+    assert "NEU" in h and "BEHOBEN" in h and "Alter Fehler" in h
+    assert betreff(b, heute) == "Website-Check KW 3: 1 wichtiger Punkt"
+    # Kurze Mail: Themen, Reihenfolge, neu/behoben
+    b = Bericht()
+    kaputt = 'https://papist-bau.de/job/a/%22x'
+    b.kaputt = [{"art": "Link", "url": kaputt, "seiten": ["/job/a/", "/job/b/"], "beschaedigt": True},
+                {"art": "Bild", "url": "https://papist-bau.de/i.png", "seiten": ["/"], "beschaedigt": False}]
+    b.melde("Browser", WARNUNG, "1 Programmfehler", key="js-fehler|x")
+    b.melde("Links", FEHLER, "2 kaputte", key=f"intern-kaputt|{kaputt}|https://papist-bau.de/i.png")
+    b.melde("Geschwindigkeit", WARNUNG, "Technik", key="psi-best-practices|u|mobile")
+    b.melde("Sicherheit", HINWEIS, "nur im PDF", key="wp-version")
+    b.melde("Neues", FEHLER, "Unbekannter Punkt", key="gibt-es-nicht|1")
+    vergleiche(b, {"datum": "2026-01-05", "keys": ["js-fehler|alt", "google-fonts", "psi-maessig|u|mobile"], "texte": {}})
+    ts = themen(b)
+    assert [t["id"] for t in ts] == ["kontaktlinks", "gibt-es-nicht|1", "dateien", "js-fehler"], [t["id"] for t in ts]
+    assert ts[0]["titel"].endswith("in 2 Stellenanzeigen") and ts[0]["neu"] and not ts[3]["neu"] and ts[2]["titel"] == "1 Bild fehlt"
+    assert b.themen_behoben == [THEMEN["google-fonts"][0], THEMEN["tempo"][0]]
+    m = mail_html(b, heute)
+    assert "2 wichtige Punkte" in m and "nur im PDF" not in m and "Unbekannter Punkt" in m and "2 wichtige Punkte" in mail_text(b, heute)
+    assert "Alles in Ordnung" in mail_html(Bericht(), heute) and all(len(v) == 4 for v in THEMEN.values())
+    b = Bericht()
+    b.melde("Kontakt", FEHLER, "Kein Formular", key="k1")
     assert merkdaten(b, heute)["keys"] == ["k1"]
     print("Selbsttest ok")
 
@@ -1235,8 +1417,9 @@ def main():
     if a.ausgabe:
         ziel = pathlib.Path(a.ausgabe)
         ziel.mkdir(parents=True, exist_ok=True)
-        (ziel / "website_check.html").write_text(bericht_html(b, heute), encoding="utf-8")
-        (ziel / "website_check.txt").write_text(bericht_text(b, heute), encoding="utf-8")
+        (ziel / "mail.html").write_text(mail_html(b, heute), encoding="utf-8")
+        (ziel / "mail.txt").write_text(mail_text(b, heute), encoding="utf-8")
+        (ziel / "einzelheiten.pdf").write_bytes(bericht_pdf(b, heute))
         print(f"Bericht geschrieben, nichts verschickt: {zahlen}")
         return
     m, sende = baue_mail(b, heute, os.environ["IMAP_USER"], os.environ["MAIL_AN"])
