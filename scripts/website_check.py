@@ -4,7 +4,7 @@ Wöchentlicher Website-Check für papist-bau.de mit Bericht per Mail (Montag fr�
 Prüft: Erreichbarkeit und Weiterleitungen, SSL-Zertifikat, alle Seiten (Sitemap + Links auf der Seite),
 kaputte Links und Bilder, Kontaktformulare und Kontaktwege, Google-Tracking und Cookie-Banner,
 Impressum/Datenschutz, Grundlagen der Suchmaschinen-Optimierung, Sicherheits-Einstellungen des Servers,
-Google PageSpeed Insights (Handy + Computer) und Mozilla Observatory. Vergleicht mit der Vorwoche.
+Test in echten Browsern (Chrome/Edge, Firefox, Safari), Google PageSpeed Insights (Handy + Computer) und Mozilla Observatory. Vergleicht mit der Vorwoche.
 
 Läuft als GitHub-Ablauf (.github/workflows/website_check.yml), Mail über denselben Weg wie die Tagesübersicht.
 Das Repository ist öffentlich → im Protokoll nur Zahlen ausgeben, der Bericht selbst geht nur per Mail.
@@ -12,6 +12,7 @@ Das Repository ist öffentlich → im Protokoll nur Zahlen ausgeben, der Bericht
   website_check.py                               prüfen und Bericht verschicken
   website_check.py --ausgabe ordner              prüfen, Bericht nur als Datei schreiben (nichts verschicken)
   website_check.py --ohne-pagespeed              schneller Lauf ohne PageSpeed/Observatory
+  website_check.py --ohne-browser                ohne Browser-Test (sonst nötig: pip install playwright, playwright install)
   website_check.py --vorher alt.json --merken neu.json    Vergleich mit der Vorwoche
   website_check.py --selbsttest
 """
@@ -188,7 +189,16 @@ def zerlege(url, quelltext):
     except Exception:
         pass
     s.titel = (s.titel or "").strip() or None
+    bekannt = {z for z, _ in s.ressourcen} | {z for z, _ in s.links}
+    s.ressourcen += [(z, "Hintergrundbild") for z in hintergrundbilder(url, quelltext) if z not in bekannt]
     return s
+
+
+def hintergrundbilder(url, quelltext):
+    """Bilder, die nicht als <img> eingebaut sind, sondern im Stil oder in Elementor-Einstellungen stehen (z. B. Parallax)."""
+    t = re.sub(r"\bsrcset=(\"[^\"]*\"|'[^']*')", "", html.unescape(quelltext).replace("\\/", "/"))   # Größenvarianten auslassen
+    muster = r"(?:https?:)?//(?:www\.)?papist-bau\.de/wp-content/uploads/[^\s\"'<>()\\,]+?\.(?:jpe?g|png|webp|gif|svg|avif)"
+    return sorted({urllib.parse.urljoin(url, m) for m in re.findall(muster, t, re.I)})
 
 
 def kontaktformular(s):
@@ -227,6 +237,8 @@ class Bericht:
         self.observatory = None
         self.ok = []           # (Bereich, Text) – was in Ordnung ist
         self.umleitungen = {}  # interne Adresse → Endadresse
+        self.browser = []      # Ergebnisse aus dem Test in echten Browsern
+        self.kaputte_adressen = set()
 
     def melde(self, bereich, stufe, text, details=None, key=None):
         self.punkte.append({"bereich": bereich, "stufe": stufe, "text": text, "details": list(details or []),
@@ -480,6 +492,7 @@ def pruefe_links(b, gut):
             gesperrt.append(z)
             continue
         beschaedigt = " – Link-Adresse beschädigt (Anführungszeichen/fehlendes mailto:/tel:)" if re.search(r'["\\]|%22|%5c', z, re.I) else ""
+        b.kaputte_adressen.add(z)
         kaputt.append((intern, f"{'/'.join(sorted(arten))}: {z if not intern else kurz(z)} → {r['status'] or r['fehler']}{beschaedigt}  (auf {wo})", z))
     intern_k = [t for i, t, _ in kaputt if i]
     extern_k = [t for i, t, _ in kaputt if not i]
@@ -630,6 +643,157 @@ def pruefe_technik(b, start_abruf, robots):
             b.melde("Sicherheit", HINWEIS, "xmlrpc.php ist offen (wird oft für Passwort-Angriffe genutzt; abschalten, wenn nicht gebraucht)", key="xmlrpc")
 
 
+# ── Test in echten Browsern (Chrome/Edge, Firefox, Safari) ──
+
+BROWSER = [("chromium", "Chrome/Edge"), ("firefox", "Firefox"), ("webkit", "Safari/iPhone")]
+BROWSER_SEITEN = ["https://papist-bau.de/", "https://papist-bau.de/kontakt/", "https://papist-bau.de/leistungen/",
+                  "https://papist-bau.de/badsanierung/", "https://papist-bau.de/projekte/", "https://papist-bau.de/stellenangebote/"]
+# Der wöchentliche Test soll nicht als Besucher in der Google-Statistik auftauchen
+ZAEHLER = re.compile(r"google-analytics\.com|googletagmanager\.com|doubleclick\.net|googleadservices\.com|connect\.facebook\.net|clarity\.ms")
+BROWSER_JS = """() => {
+  const breite = document.documentElement.clientWidth;
+  const sichtbar = e => e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden';
+  const felder = [...document.forms].map(f => [...f.querySelectorAll('input,textarea,select')]
+    .filter(e => !['hidden', 'submit', 'search', 'button'].includes(e.type) && sichtbar(e)).length);
+  return {zu_breit: Math.max(0, document.documentElement.scrollWidth - breite), formular: felder.some(n => n >= 3),
+          text: document.body.innerText.trim().length,
+          bilder: [...document.images].filter(i => i.complete && !i.naturalWidth && /^https?:/.test(i.currentSrc || i.src)).map(i => i.currentSrc || i.src)};
+}"""
+BEWERBEN_KNOPF = ".jp-apply-button"     # öffnet auf den Stellenseiten das Bewerbungsformular (sendet nichts)
+MENUE_KNOPF = ".qodef-mobile-header-opener, .qodef-fullscreen-menu-opener, .qodef-side-area-opener, [aria-label*='Menü' i], [aria-label*='menu' i]"
+MENUE_LINKS = """() => [...document.querySelectorAll('nav a[href]')].filter(e => {
+  const r = e.getBoundingClientRect(), m = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+  return r.width > 0 && r.height > 0 && m && (e.contains(m) || m.contains(e)); }).length"""
+
+
+def js_fehler_text(meldung):
+    """Browser formulieren denselben Fehler verschieden lang → auf den gemeinsamen Kern kürzen."""
+    return re.sub(r"^(Uncaught )?(TypeError|ReferenceError|SyntaxError|Error): ", "", str(meldung).split("\n")[0]).split(". (In '")[0].strip()[:140]
+
+
+def _teste_browser(kennung, seiten):
+    """Ein Browser, alle Seiten, Computer + Handy. Läuft in eigenem Faden. Schickt nie ein Formular ab."""
+    from playwright.sync_api import sync_playwright
+    out = []
+    with sync_playwright() as p:
+        browser = getattr(p, kennung).launch(headless=True)
+        try:
+            for geraet in ("Computer", "Handy"):
+                opt = {"viewport": {"width": 1366, "height": 850}}
+                if geraet == "Handy":
+                    opt = {"viewport": {"width": 390, "height": 844}, "has_touch": True}
+                    if kennung != "firefox":       # Firefox kennt die Handy-Nachbildung nicht, dort zählt nur die Breite
+                        opt["is_mobile"] = True
+                # Das Zertifikat prüft pruefe_zertifikat(); hier würde nur ein Virenschutz auf dem PC stören
+                kontext = browser.new_context(locale="de-DE", ignore_https_errors=True, **opt)
+                kontext.route(ZAEHLER, lambda r: r.abort())
+                for url in seiten:
+                    e = {"url": url, "browser": kennung, "geraet": geraet, "fehler": None, "js": [], "menue": None}
+                    for versuch in range(2):
+                        seite, js = kontext.new_page(), []
+                        seite.on("pageerror", lambda x, js=js: js.append(js_fehler_text(x)))
+                        try:
+                            antwort = seite.goto(url, wait_until="load", timeout=45000)
+                            seite.evaluate("""async () => { for (let y = 0; y < document.body.scrollHeight; y += 700) {
+                                window.scrollTo(0, y); await new Promise(r => setTimeout(r, 60)); } window.scrollTo(0, 0); }""")
+                            seite.wait_for_timeout(1000)
+                            e.update(seite.evaluate(BROWSER_JS), status=antwort.status if antwort else 0, js=sorted(set(js)), fehler=None)
+                            if not e["formular"] and seite.locator(BEWERBEN_KNOPF).count():
+                                seite.locator(BEWERBEN_KNOPF).first.click(timeout=5000)
+                                seite.wait_for_timeout(1200)
+                                e["formular"] = seite.evaluate(BROWSER_JS)["formular"]
+                            if geraet == "Handy" and url == START:
+                                e["menue"] = _teste_menue(seite)
+                            break
+                        except Exception as x:
+                            e["fehler"] = type(x).__name__
+                        finally:
+                            seite.close()
+                    out.append(e)
+                kontext.close()
+        finally:
+            browser.close()
+    return out
+
+
+def _teste_menue(seite):
+    """Handymenü antippen → True/False; None, wenn kein Menüknopf erkannt wurde."""
+    knopf = next((k for k in seite.locator(MENUE_KNOPF).all() if k.is_visible()), None)
+    if not knopf:
+        return None
+    vorher = seite.evaluate(MENUE_LINKS)
+    knopf.click(timeout=5000)
+    seite.wait_for_timeout(1200)
+    return seite.evaluate(MENUE_LINKS) > vorher
+
+
+def browser_probleme(e, formular_erwartet):
+    """→ Liste kurzer Mängel für eine Seite in einem Browser (leer = in Ordnung)."""
+    if e["fehler"]:
+        return ["lädt nicht"]
+    m = []
+    if e.get("status", 200) >= 400:
+        m.append(f"Status {e['status']}")
+    if e.get("text", 0) < 50:
+        m.append("Seite leer")
+    if formular_erwartet and not e.get("formular"):
+        m.append("Formular nicht sichtbar")
+    if e.get("zu_breit", 0) > 5:
+        m.append("zu breit")
+    if e.get("menue") is False:
+        m.append("Menü öffnet nicht")
+    return m
+
+
+def pruefe_browser(b, gut):
+    job = next((u for u in sorted(gut) if "/job/" in u), None)
+    seiten = [u for u in BROWSER_SEITEN if u in gut] + ([job] if job else [])
+    mit_formular = {u for u in seiten if kontaktformular(gut[u])} | {KONTAKTSEITE}
+    with concurrent.futures.ThreadPoolExecutor(3) as pool:
+        laeufe = {k: pool.submit(_teste_browser, k, seiten) for k, _ in BROWSER}
+    ausgefallen = []
+    for k, name in BROWSER:
+        try:
+            for e in laeufe[k].result():
+                e["name"], e["maengel"] = name, browser_probleme(e, e["url"] in mit_formular)
+                b.browser.append(e)
+        except Exception as x:
+            ausgefallen.append(f"{name} ({type(x).__name__})")
+    werte_browser(b, ausgefallen)
+
+
+def werte_browser(b, ausgefallen=()):
+    if ausgefallen:
+        b.melde("Browser", WARNUNG, "Test nicht möglich in: " + ", ".join(ausgefallen), key="browser-ausfall")
+    maengel, js, bilder = {}, {}, {}
+    for e in b.browser:
+        wo = f"{e['name']} {e['geraet']}"
+        for m in e["maengel"]:
+            maengel.setdefault((e["url"], m), []).append(wo)
+        for j in e["js"]:
+            js.setdefault(j, set()).add(kurz(e["url"]))
+        for x in e.get("bilder", []):
+            bilder.setdefault(x, set()).add(e["name"])
+    for (url, m), wo in sorted(maengel.items()):
+        stufe = WARNUNG if m == "zu breit" else FEHLER
+        b.melde("Browser", stufe, f"{kurz(url)}: {m}", [", ".join(wo)], key=f"browser|{url}|{m}")
+    # Kaputte Bilder stehen schon unter „Links“; hier zählt nur, was einzelne Browser nicht anzeigen können
+    teils = [f"{kurz(x)} (nicht in {', '.join(sorted(n))})" for x, n in sorted(bilder.items()) if len(n) < len({e["name"] for e in b.browser})
+             and x not in b.kaputte_adressen]
+    if teils:
+        b.melde("Browser", WARNUNG, "Bilder, die nur manche Browser anzeigen", teils, key="browser-bilder")
+    if js:
+        b.melde("Browser", WARNUNG, f"{mz(len(js), 'Programmfehler', 'Programmfehler')} im Browser (einzelne Effekte oder Funktionen laufen evtl. nicht)",
+                [f"{j}  (auf {', '.join(sorted(s))})" for j, s in sorted(js.items())], key="js-fehler|" + "|".join(sorted(js)))
+    b.kennzahlen["browser_tests"] = len(b.browser)
+    b.kennzahlen["browser_ok"] = sum(1 for e in b.browser if not e["maengel"])
+    if b.browser and not maengel:
+        namen = list(dict.fromkeys(e["name"] for e in b.browser))
+        b.gut("Browser", f"{len({e['url'] for e in b.browser})} wichtige Seiten funktionieren auf Computer und Handy in " + ", ".join(namen))
+    if any(e["menue"] for e in b.browser) and not any(e["menue"] is False for e in b.browser):
+        b.gut("Browser", "Handymenü lässt sich öffnen")
+
+
 # ── PageSpeed Insights und Mozilla Observatory ──
 
 def _psi_abruf(url, geraet, schluessel):
@@ -748,7 +912,7 @@ def pruefe_pagespeed(b):
                 b.melde("Geschwindigkeit" if kat == "best-practices" else "Suchmaschinen", WARNUNG,
                         f"PageSpeed {name} ({g}) {kurz(p['url'])}: {p['kategorien'][kat]}/100", key=f"psi-{kat}|{p['url']}|{p['geraet']}")
     konsole = sorted({k for p in ok for k in p["konsole"]})
-    if konsole:
+    if konsole and not b.browser:      # der Browser-Test meldet das genauer
         b.melde("Technik", WARNUNG, f"{mz(len(konsole), 'JavaScript-Fehler', 'JavaScript-Fehler')} im Browser (Teile der Seite funktionieren evtl. nicht)",
                 konsole[:10], key="js-fehler|" + str(len(konsole)))
 
@@ -777,7 +941,9 @@ def vergleiche(b, vorher):
     neu_keys = {p["key"] for p in b.punkte if p["stufe"] != HINWEIS}
     for p in b.punkte:
         p["neu"] = p["stufe"] != HINWEIS and p["key"] not in alt
-    b.behoben = sorted(vorher.get("texte", {}).get(k, k) for k in alt - neu_keys)
+    sammel = ("intern-kaputt", "extern-kaputt", "js-fehler")
+    noch_da = {k.split("|")[0] for k in neu_keys} & set(sammel)      # Liste nur geändert → nicht „behoben“
+    b.behoben = sorted(vorher.get("texte", {}).get(k, k) for k in alt - neu_keys if k.split("|")[0] not in noch_da)
     b.vorher_datum = vorher.get("datum")
     b.vorher_kennzahlen = vorher.get("kennzahlen", {})
 
@@ -790,8 +956,8 @@ def merkdaten(b, heute):
 
 # ── Bericht (Mail) ──
 
-BEREICHE = ["Erreichbarkeit", "Seiten", "Links", "Kontakt", "Tracking", "Datenschutz", "Rechtliches", "Geschwindigkeit",
-            "Suchmaschinen", "Sicherheit", "Technik"]
+BEREICHE = ["Erreichbarkeit", "Seiten", "Links", "Kontakt", "Tracking", "Datenschutz", "Rechtliches", "Browser",
+            "Geschwindigkeit", "Suchmaschinen", "Sicherheit", "Technik"]
 
 
 def farbe_punkte(n):
@@ -848,6 +1014,24 @@ def bericht_html(b, heute, logo_cid=None):
             z.append(f'<tr><td {td} width="80"><b style="color:#1a7f37">OK</b></td><td {td}>{html.escape(t)}</td></tr>')
         teile.append(f'<h2 style="font-size:16px;margin:22px 0 6px;border-bottom:2px solid #111;padding-bottom:4px">{bereich}</h2>'
                      f'<table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse">{"".join(z)}</table>')
+
+    # Browser-Tabelle
+    if b.browser:
+        spalten = list(dict.fromkeys((e["name"], e["geraet"]) for e in b.browser))
+        th = 'style="padding:6px;font-size:12px;text-align:center;background:#eee"'
+        z = []
+        for u in dict.fromkeys(e["url"] for e in b.browser):
+            zellen = ""
+            for sp in spalten:
+                e = next((e for e in b.browser if e["url"] == u and (e["name"], e["geraet"]) == sp), None)
+                text = "–" if not e else html.escape(", ".join(e["maengel"])) or "OK"
+                zellen += f'<td {td} align="center"><b style="color:{"#1a7f37" if text == "OK" else "#c00000"}">{text}</b></td>'
+            z.append(f'<tr><td {td}>{kurz(u)}</td>{zellen}</tr>')
+        teile.append('<h2 style="font-size:16px;margin:22px 0 6px;border-bottom:2px solid #111;padding-bottom:4px">Test in echten Browsern</h2>'
+                     '<table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse">'
+                     f'<tr><th {th}>Seite</th>' + "".join(f'<th {th}>{n}<br>{g}</th>' for n, g in spalten) + f'</tr>{"".join(z)}</table>'
+                     '<div style="font-size:12px;color:#555;margin-top:4px">Geprüft: Seite lädt, Inhalt und Formular sichtbar (bei Stellenanzeigen nach Klick auf „Jetzt bewerben“), passt in die Breite, '
+                     'Handymenü auf der Startseite öffnet sich. Formulare werden nicht abgeschickt.</div>')
 
     # PageSpeed-Tabelle
     if b.pagespeed:
@@ -928,7 +1112,7 @@ def baue_mail(b, heute, von, an):
 
 # ── Ablauf ──
 
-def pruefe_alles(mit_pagespeed=True):
+def pruefe_alles(mit_pagespeed=True, mit_browser=True):
     b = Bericht()
     pruefe_weiterleitungen(b)
     pruefe_zertifikat(b)
@@ -946,6 +1130,8 @@ def pruefe_alles(mit_pagespeed=True):
     pruefe_tracking(b, seiten, gut)
     pruefe_recht(b, seiten, gut)
     pruefe_technik(b, start, robots)
+    if mit_browser:
+        pruefe_browser(b, gut)
     if mit_pagespeed:
         pruefe_pagespeed(b)
         pruefe_observatory(b)
@@ -986,6 +1172,23 @@ def selbsttest():
     assert ist_archiv("https://papist-bau.de/tag/bad/") and ist_archiv("https://papist-bau.de/2025/04/")
     assert ist_archiv("https://papist-bau.de/team-category/team/") and not ist_archiv("https://papist-bau.de/kontakt/")
     assert not ist_seite_intern('https://papist-bau.de/job/x/"+49123\\"')
+    # Hintergrundbilder (auch mit \\/ und &quot; verpackt), Größenvarianten aus srcset nicht
+    h = hintergrundbilder("https://papist-bau.de/x/", r'''<img srcset="https://papist-bau.de/wp-content/uploads/klein-300x1.jpg 300w">
+        <div data-s="{&quot;url&quot;:&quot;https:\/\/papist-bau.de\/wp-content\/uploads\/a.jpg&quot;}" style="background:url(//papist-bau.de/wp-content/uploads/b.webp)">''')
+    assert h == ["https://papist-bau.de/wp-content/uploads/a.jpg", "https://papist-bau.de/wp-content/uploads/b.webp"], h
+    # Browser-Test: Bewertung ohne echten Browser
+    assert js_fehler_text("TypeError: e.forEach is not a function. (In 'e.forEach(x)')") == js_fehler_text("e.forEach is not a function")
+    basis = {"url": KONTAKTSEITE, "name": "Firefox", "geraet": "Handy", "fehler": None, "status": 200, "text": 900, "formular": True, "zu_breit": 0, "menue": None, "js": []}
+    assert browser_probleme(basis, True) == [] and browser_probleme({**basis, "fehler": "TimeoutError"}, True) == ["lädt nicht"]
+    assert browser_probleme({**basis, "formular": False, "zu_breit": 40, "menue": False}, True) == ["Formular nicht sichtbar", "zu breit", "Menü öffnet nicht"]
+    assert browser_probleme({**basis, "formular": False}, False) == []
+    b = Bericht()
+    b.browser = [{**basis, "maengel": ["Formular nicht sichtbar"], "js": ["x"]}, {**basis, "name": "Chrome/Edge", "maengel": [], "js": ["x"]}]
+    werte_browser(b)
+    assert b.anzahl(FEHLER) == 1 and b.anzahl(WARNUNG) == 1 and b.kennzahlen["browser_ok"] == 1
+    assert "Test in echten Browsern" in bericht_html(b, datetime.date(2026, 1, 12))
+    vergleiche(b, {"datum": "2026-01-05", "keys": ["js-fehler|alt", "weg"], "texte": {"weg": "Weg"}})
+    assert b.behoben == ["Weg"]
     b = Bericht()
     b.melde("Kontakt", FEHLER, "Kein Formular", key="k1")
     b.melde("Links", HINWEIS, "Umweg", key="k2")
@@ -1005,13 +1208,18 @@ def main():
     a.add_argument("--selbsttest", action="store_true")
     a.add_argument("--ausgabe")
     a.add_argument("--ohne-pagespeed", action="store_true")
+    a.add_argument("--ohne-browser", action="store_true")
     a.add_argument("--vorher")
     a.add_argument("--merken")
     a = a.parse_args()
     if a.selbsttest:
         return selbsttest()
     heute = datetime.date.today()
-    b = pruefe_alles(mit_pagespeed=not a.ohne_pagespeed)
+    # Fremde Programme (Browser, Lighthouse) sollen das Mail-Passwort nicht in ihrer Umgebung sehen
+    passwort = os.environ.pop("IMAP_PASSWORD", None)
+    b = pruefe_alles(mit_pagespeed=not a.ohne_pagespeed, mit_browser=not a.ohne_browser)
+    if passwort is not None:
+        os.environ["IMAP_PASSWORD"] = passwort
     if a.vorher and os.path.exists(a.vorher):
         try:
             vergleiche(b, json.loads(pathlib.Path(a.vorher).read_text(encoding="utf-8")))
@@ -1020,7 +1228,10 @@ def main():
     if a.merken:
         pathlib.Path(a.merken).write_text(json.dumps(merkdaten(b, heute), ensure_ascii=False), encoding="utf-8")
     zahlen = (f"{b.kennzahlen.get('seiten', 0)} Seiten, {b.kennzahlen.get('links_geprueft', 0)} Links, "
-              f"{b.anzahl(FEHLER)} Fehler, {b.anzahl(WARNUNG)} Warnungen, {b.anzahl(HINWEIS)} Hinweise")
+              f"{b.anzahl(FEHLER)} Fehler, {b.anzahl(WARNUNG)} Warnungen, {b.anzahl(HINWEIS)} Hinweise; "
+              f"Browser-Tests in Ordnung: {b.kennzahlen.get('browser_ok', 0)} von {b.kennzahlen.get('browser_tests', 0)} "
+              f"({', '.join(n + ' ' + str(sum(1 for e in b.browser if e['name'] == n)) for _, n in BROWSER)}); "
+              f"PageSpeed-Messungen: {sum(1 for p in b.pagespeed if not p['fehler'])} von {len(b.pagespeed)}")
     if a.ausgabe:
         ziel = pathlib.Path(a.ausgabe)
         ziel.mkdir(parents=True, exist_ok=True)
