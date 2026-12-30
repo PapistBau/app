@@ -1,0 +1,89 @@
+# Wöchentlicher Website-Check für papist-bau.de mit Bericht per Mail: scripts/website_check.py
+# Montags früh. GitHub startet Zeitpläne oft verspätet, deshalb mehrere Zeiten; der Merker "website-gesendet-<Woche>"
+# sorgt dafür, dass pro Woche nur EIN Bericht kommt. Von Hand: Actions → Website-Check → Run workflow (erzwingen = neu senden).
+# Achtung: Repository und Protokolle sind öffentlich → das Skript gibt im Protokoll nur Zahlen aus, der Bericht geht nur per Mail.
+name: Website-Check
+
+on:
+  schedule:
+    - cron: "23 4,7,10,13 * * 1"   # Montag, UTC (deutsche Winterzeit: 5:23, 8:23 … Uhr)
+  workflow_dispatch:
+    inputs:
+      erzwingen:
+        description: "Auch senden, wenn diese Woche schon ein Bericht verschickt wurde"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: write           # nur für die Wachhalte-Schaltung unten
+
+concurrency:
+  group: website-check
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Woche bestimmen
+        id: zeit
+        run: echo "woche=$(TZ=Europe/Berlin date +%G-%V)" >> "$GITHUB_OUTPUT"
+
+      - name: Diese Woche schon verschickt?
+        id: merker
+        uses: actions/cache/restore@v4
+        with:
+          path: gesendet.txt
+          key: website-gesendet-${{ steps.zeit.outputs.woche }}
+          lookup-only: true
+
+      - uses: actions/checkout@v4
+        if: inputs.erzwingen || steps.merker.outputs.cache-hit != 'true'
+
+      - name: Selbsttest
+        if: inputs.erzwingen || steps.merker.outputs.cache-hit != 'true'
+        run: python3 scripts/website_check.py --selbsttest
+
+      - name: Ergebnis der Vorwoche holen (für „neu“ / „behoben“)
+        if: inputs.erzwingen || steps.merker.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: website_vorher.json
+          key: website-ergebnis-${{ github.run_id }}
+          restore-keys: website-ergebnis-
+
+      - name: Website prüfen und Bericht verschicken
+        id: senden
+        if: inputs.erzwingen || steps.merker.outputs.cache-hit != 'true'
+        env:
+          IMAP_USER: ${{ secrets.IMAP_USER }}
+          IMAP_PASSWORD: ${{ secrets.IMAP_PASSWORD }}
+          PAGESPEED_API_KEY: ${{ secrets.PAGESPEED_API_KEY }}   # freiwillig; ohne Schlüssel misst Lighthouse direkt hier
+          MAIL_AN: info@papist-bau.de
+        run: |
+          python3 scripts/website_check.py --vorher website_vorher.json --merken website_neu.json
+          mv website_neu.json website_vorher.json
+          date > gesendet.txt
+
+      - name: Ergebnis für nächste Woche merken
+        if: steps.senden.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: website_vorher.json
+          key: website-ergebnis-${{ github.run_id }}
+
+      - name: Merken, dass diese Woche verschickt wurde
+        if: steps.senden.outcome == 'success' && steps.merker.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: gesendet.txt
+          key: website-gesendet-${{ steps.zeit.outputs.woche }}
+
+      # GitHub schaltet zeitgesteuerte Abläufe in öffentlichen Repositories nach 60 Tagen ohne Änderung ab
+      - name: Wachhalten
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/website_check.yml/enable" || true
